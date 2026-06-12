@@ -1,0 +1,71 @@
+# DECISIONS.md — design rationale (do not silently revert)
+
+Each entry is a deliberate choice, often the survivor of a failed alternative.
+An agent "simplifying" these will reintroduce known bugs.
+
+### 1. Model in log space (`y = log1p(frames)`)
+IPD/PW are right-skewed, ~log-normal. Logs make a mean/variance meaningful and
+tame the modified right tail. Decided after seeing raw distributions (heavy right
+tails to ~800 frames).
+
+### 2. Per-context variance, not a global spread  ← load-bearing
+First attempt used one global variance law and produced a **heavy-tailed null**
+(|z|>3 at ~3.7× Gaussian) → BH-FDR broke (empirical FDR ~0.5 at target 0.05). Root
+cause: contexts (esp. homopolymers) have genuinely different kinetic spread;
+pooling calibrated-but-different-variance contexts manufactures heavy tails.
+Fix: calibrate each context to unit variance. This brought the null to ~N(0,1).
+**Do not drop per-context variance.**
+
+### 3. Empirical null = scaled Student-t via quantile-ratio fit  ← load-bearing
+The null is heavy-tailed (consensus over few passes has excess kurtosis), so a
+Normal tail mis-calibrates FDR. Two naive fits were tried and FAILED:
+- MAD-for-scale → underestimates spread for heavy tails → null too narrow → more
+  false positives.
+- df-from-trimmed-kurtosis → trimming removes the tail info you need → wrong df.
+What works: fit scale + df from clean interquantile ranges (5/95 and 20/80); their
+ratio identifies df, the inner range sets scale. The modified sites contaminate
+only beyond ~99th pct, so these quantiles are clean. Apply AFTER per-context
+variance (#2), as a final residual-scale/tail correction.
+
+### 4. Pass-weighting via `Var(n) = σ₁²/n + σ₀²`
+Consensus precision scales with pass count (`fn`/`rn`). Without weighting,
+low-pass molecules dominate false positives. Fit σ₁²,σ₀² from residual variance
+vs 1/n. Especially important on Revio (long reads → some low-pass molecules).
+
+### 5. Winsorized baseline refit
+The modifications/damage we hunt contaminate the baseline they're measured
+against. A second pass excluding |residual|>4σ keeps μ at the unmodified mode.
+Necessary because the model trains on the same data it scores.
+
+### 6. `ri/rp` orientation: align to `revcomp(SEQ)`, scored per strand  ← #1 bug risk
+`ri/rp` are stored last-base-first and NOT reverse-complemented, so as-stored they
+align index-for-index with `revcomp(SEQ)`. Forward and reverse measure opposite
+physical strands → keep them SEPARATE for strand-signature typing, but pool into
+one context model (a context and its revcomp are the same kinetic environment).
+CpG's two cytosines are offset by one base (top-C at `k`, bottom-C at `k+1`).
+Validate with the orientation self-check (SPEC §11.2).
+
+### 7. CpG: mask + control, do not model as a target
+5mCpG is prevalent (would dominate the hit count at depth) but kinetically WEAK
+(prevalence ≠ amplitude — 6mA is the loud one). It is excluded from output
+(masked, both cytosines) and used only as the positive control that measures the
+detection floor. Detection floor is **measured** (bulk-vs-island Δ in IPD-fold),
+never assumed.
+
+### 8. Empirical-null-at-depth as primary; parametric context model as fallback
+At high depth the co-covering same-context molecules ARE the matched null — no
+k-mer model assumptions needed. The parametric μ_c/V_c model is the fallback for
+thin contexts. They unify into one detector that picks its null by available
+depth. (Per the user's "very high depth" — this is the main lever over the
+per-molecule SNR limit.)
+
+### 9. IPD primary, PW secondary, kept separate
+FI-vs-FP scatter shows weak correlation; events are IPD-specific (high-FI/low-FP).
+PW is a near-independent corroboration/veto channel, so the two z's are reported
+separately rather than merged.
+
+### 10. Strand signature semantics
+single-strand (`fwd`/`rev`) = damage-like (most lesions are single-strand);
+both-strand same-sign (`sym`) = modification-like (e.g. symmetric 5mCpG). This is
+the kinetic analogue of a strand-bias filter and the main typing axis available
+from consensus-only data.

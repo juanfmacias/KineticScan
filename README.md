@@ -1,0 +1,178 @@
+# KineticScan
+
+Detect **abnormal kinetics per base** in PacBio HiFi *unaligned* reads — signs
+of DNA damage and base modifications — by building an empirical model of the
+*expected* (unmodified) kinetics from the reads themselves and flagging
+positions that deviate.
+
+No reference genome required: the expectation is a sequence-context model
+trained on the bulk of your own reads.
+
+## How it works
+
+```
+CCS uBAM (fi/ri/fp/rp, fn/rn)
+        │
+        ▼
+  ┌──────────────┐   decode codec-V1 → real frames → log1p
+  │   reader     │   forward stream: (SEQ,          fi, fp, fn)
+  │              │   reverse stream: (revcomp(SEQ), ri, rp, rn)   ← opposite physical strand
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐   per k-mer context (default 7-mer, symmetric backoff):
+  │  train       │     • robust mean  μ_c   of log-kinetics  (winsorized refit)
+  │ (context     │     • per-context variance V_c           (homopolymers are noisier!)
+  │  model)      │   global pass-depth law  Var(n) = a/n + b
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐   z = (log1p(obs) − μ_c) / sqrt(V_c · ratio(passes))   per strand
+  │  score       │   empirical (heavy-tail-aware) null  →  p  →  BH-FDR per read
+  │              │   forward & reverse z reported separately → strand attribution
+  └──────┬───────┘
+         ▼
+  per-base TSV  +  stretches BED
+```
+
+### Why each piece exists
+
+- **Codec V1 decode.** `fi/ri/fp/rp` are lossy 8-bit codepoints, *not* frames.
+  Decoding to real frames before modeling is mandatory; otherwise everything is
+  computed in a nonlinear space. (Spec table in `codec.py`.)
+- **Two strands, pooled then split.** `ri`/`rp` are stored last-base-to-first
+  and are not reverse-complemented, so as-stored they align to `revcomp(SEQ)`.
+  Each SEQ position therefore has *two* measurements from opposite physical
+  strands. They pool into one context model (2× training data) but are scored
+  **separately**, giving free strand attribution: a single-strand lesion lights
+  up one channel, a symmetric modification both.
+- **Log space + winsorized refit.** Kinetics are ~log-normal; the modifications
+  you hunt are a sparse right-tail contaminant of the baseline. Logs tame the
+  tail; a winsorizing second pass keeps the contaminant out of μ_c.
+- **Per-context variance.** Different contexts (esp. homopolymers) have
+  genuinely different kinetic spread. Calibrating each context to unit variance
+  is what makes the pooled z honest — without it the null is spuriously
+  heavy-tailed and FDR breaks.
+- **Pass-weighting.** A consensus value over 3 passes is far noisier than over
+  30. `Var(n)=a/n+b` shrinks z at low pass depth so shallow positions can't
+  dominate the false positives.
+- **Empirical null + BH-FDR.** Many parallel per-base tests with a not-quite
+  theoretical null → Efron-style empirical null (scaled Student-t fit to the
+  clean central bulk), then Benjamini–Hochberg per read.
+
+## Install
+
+```bash
+cd KineticScan
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+## Usage
+
+```bash
+# 1. Train the expected-kinetics model from a (representative) HiFi uBAM.
+#    Ideally train on data you believe is mostly unmodified, or just on the bulk
+#    — sparse modifications wash out of the robust baseline.
+.venv/bin/python -m kineticscan.cli train \
+    --bam reads.hifi_kinetics.bam --out model.json \
+    --up 3 --down 3 --min-count 30 --min-passes 3
+
+# 2. Score reads, emit per-base anomalies and called stretches.
+.venv/bin/python -m kineticscan.cli score \
+    --bam reads.hifi_kinetics.bam --model model.json --out-prefix sample \
+    --z-min 3 --q 0.05
+```
+
+```bash
+# 3. (Recommended) Run the self-contained CpG positive control to confirm the
+#    model actually sees methylation before you trust it on unknown signal.
+.venv/bin/python -m kineticscan.cli cpg-control \
+    --bam reads.hifi_kinetics.bam --model model.json \
+    --records-out sample.cpg.tsv.gz
+```
+
+Produce the kinetics-bearing BAM with `ccs --hifi-kinetics` (or `--all-kinetics`).
+
+### Outputs
+
+- `sample.perbase.tsv.gz` — one row per position with `|z_ipd| ≥ z-min`:
+  `read, pos, base, z_ipd_fwd, z_pw_fwd, z_ipd_rev, z_pw_rev, p_ipd, q_ipd`.
+  IPD is the primary modification/damage signal; PW is reported alongside as
+  corroboration. Compare the fwd vs rev z columns for strand attribution.
+- `sample.stretches.bed` — FDR-significant sites/stretches (`q ≤ --q`), nearby
+  ones merged (`--max-gap`); name field carries `nsig`, `maxZ`, `meanZ`, and
+  `fwdbias` (fraction of signal on the forward strand).
+
+## Validation
+
+`tests/make_synthetic.py` builds a CCS uBAM with codec-encoded, context-dependent
+kinetics and **implanted single-base modifications** at recorded sites;
+`tests/evaluate.py` scores it back. On 400×600 bp reads with a log-IPD bump of
+1.5 at ~3 sites/read:
+
+| target FDR (q) | empirical FDR | sensitivity |
+|---:|---:|---:|
+| 0.01 | 0.005 | 0.69 |
+| 0.05 | 0.018 | 0.80 |
+| 0.10 | 0.046 | 0.84 |
+
+FDR is controlled (slightly conservative); missed sites are the weak / low-pass
+ones. `python -m pytest tests/` runs the unit + calibration tests.
+
+## CpG methylation as a built-in positive control
+
+You don't need spike-ins to know whether the detector works. CpG methylation is
+**predictable from sequence**: bulk genomic CpGs are largely methylated, CpG-
+island CpGs largely unmethylated, and island-ness (CpG O/E + GC%) is computable
+straight off the unaligned read. So the kinetic signal at CpG sites should track
+local island score in the methylation direction — a free, real-data check.
+
+`cpg-control` stratifies CpG sites by local O/E and tests for the expected
+bulk > island IPD shift. On synthetic island-dependent methylation with a *weak*
+(0.3 log-IPD) 5mC effect, it cleanly recovers the landscape — the signal
+collapses right at the island O/E threshold:
+
+```
+O/E [0.00,0.30)  meanz=+0.65   bulk → methylated, elevated IPD
+O/E [0.45,0.60)  meanz=+0.53
+O/E [0.60,0.75)  meanz=+0.10   ← island threshold: signal collapses
+O/E [0.90,1.10)  meanz=-0.01   islands → unmethylated, baseline
+```
+Δ(bulk−island)=+0.61 z, Cohen d=0.88, t=24 (p≈1e-104), positive fwd/rev
+concordance (symmetric 5mCpG). This holds *even though* the CpG-context baseline
+is biased toward the methylated majority — the test is relative, so the strata
+difference survives.
+
+**It is a one-directional control.** 5mC has a weak direct IPD signature, so
+recovering the pattern is strong evidence the detector works (and calibrates your
+sensitivity to a real, weak modification); *failing* to recover it is partly
+inconclusive — it may reflect 5mC's faintness rather than a broken pipeline.
+
+## Assumptions & limitations
+
+- Trained baseline assumes modifications/damage are **sparse** relative to the
+  bulk per context. Pervasive modifications (notably CpG methylation, where the
+  *majority* state is modified) bias their own μ_c toward the modified state —
+  the winsorized refit mitigates but does not eliminate this. The `cpg-control`
+  test is robust to it (relative strata comparison), but a per-context **mixture
+  model** would be the principled fix if you want absolute methylation calls.
+- Per-context variance is assumed homoscedastic *across pass depth within a
+  context* (the global `a/n+b` law carries the depth dependence). Extreme
+  homopolymers may still be under-modeled.
+- Single-base resolution by design. Broad-region detection (HMM/segmentation
+  over the per-base z track) is a natural extension but not implemented here.
+- Capped (952-frame) values are right-censored and excluded from training.
+
+## Layout
+
+```
+src/kineticscan/
+  codec.py    codec-V1 decode/encode
+  reader.py   uBAM → forward/reverse kinetic streams
+  model.py    context model: train, backoff, per-context μ & variance, pass law
+  score.py    per-base z, empirical null, BH-FDR, stretch calling
+  cli.py      `train` / `score`
+tests/
+  make_synthetic.py   ground-truth uBAM generator
+  evaluate.py         sensitivity / precision / FDR report
+  test_kineticscan.py pytest suite
+```

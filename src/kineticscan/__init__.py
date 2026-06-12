@@ -1,0 +1,7 @@
+"""KineticScan: detect abnormal kinetics in PacBio HiFi unaligned reads.
+
+Pipeline: decode codec-V1 kinetics -> empirical k-mer context model of expected
+(unmodified) IPD/PW -> pass-weighted per-base z-scores per strand -> FDR-called
+stretches of abnormal bases.
+"""
+__version__ = "0.1.0"
