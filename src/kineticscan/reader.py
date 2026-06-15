@@ -68,6 +68,79 @@ def _get_tag(rec: pysam.AlignedSegment, tag: str):
         return None
 
 
+def record_to_kinetics(
+    rec: pysam.AlignedSegment,
+    min_passes: int = 0,
+    require_both_strands: bool = False,
+) -> Optional[ReadKinetics]:
+    """Build a ReadKinetics from one pysam record, or None if it lacks usable
+    kinetics. Shared by ``iter_reads`` and callers (e.g. the MM/ML control) that
+    also need the raw record for other tags."""
+    seq = rec.query_sequence
+    if seq is None:
+        return None
+    length = len(seq)
+
+    fi, fp, fn = _get_tag(rec, "fi"), _get_tag(rec, "fp"), _get_tag(rec, "fn")
+    ri, rp, rn = _get_tag(rec, "ri"), _get_tag(rec, "rp"), _get_tag(rec, "rn")
+
+    forward = None
+    if fi is not None and fp is not None and fn is not None:
+        fn = int(fn)
+        if len(fi) == length and len(fp) == length and fn >= min_passes:
+            forward = Stream(
+                strand="F",
+                seq=seq,
+                ipd=codec.decode(fi),
+                pw=codec.decode(fp),
+                passes=fn,
+                capped_ipd=codec.is_capped(fi),
+                capped_pw=codec.is_capped(fp),
+            )
+
+    reverse = None
+    if ri is not None and rp is not None and rn is not None:
+        rn = int(rn)
+        if len(ri) == length and len(rp) == length and rn >= min_passes:
+            reverse = Stream(
+                strand="R",
+                seq=revcomp(seq),
+                ipd=codec.decode(ri),
+                pw=codec.decode(rp),
+                passes=rn,
+                capped_ipd=codec.is_capped(ri),
+                capped_pw=codec.is_capped(rp),
+            )
+
+    if forward is None and reverse is None:
+        return None
+    if require_both_strands and (forward is None or reverse is None):
+        return None
+
+    return ReadKinetics(name=rec.query_name, length=length,
+                        forward=forward, reverse=reverse)
+
+
+def read_5mc_probs(rec: pysam.AlignedSegment, length: int) -> np.ndarray:
+    """Per-SEQ-position 5mC probability in [0,1] from the MM/ML tags, NaN where
+    no forward-strand C was called. Uses pysam's parsed ``modified_bases``; the
+    Revio key is ('C', 0, 'm') with qual 0-255 (probability x 255)."""
+    probs = np.full(length, np.nan)
+    try:
+        mb = rec.modified_bases or {}
+    except Exception:
+        return probs
+    for (base, strand, mod), vals in mb.items():
+        if base != "C" or strand != 0:
+            continue
+        if mod not in ("m", "5mC", 27551):  # 'm' / CHEBI:27551 = 5-methylcytosine
+            continue
+        for pos, qual in vals:
+            if 0 <= pos < length:
+                probs[pos] = qual / 255.0
+    return probs
+
+
 def iter_reads(
     bam_path: str,
     min_passes: int = 0,
@@ -82,46 +155,6 @@ def iter_reads(
     # check_sq=False: unaligned BAM has no @SQ lines.
     with pysam.AlignmentFile(bam_path, "rb", check_sq=False) as bam:
         for rec in bam:
-            seq = rec.query_sequence
-            if seq is None:
-                continue
-            length = len(seq)
-
-            fi, fp, fn = _get_tag(rec, "fi"), _get_tag(rec, "fp"), _get_tag(rec, "fn")
-            ri, rp, rn = _get_tag(rec, "ri"), _get_tag(rec, "rp"), _get_tag(rec, "rn")
-
-            forward = None
-            if fi is not None and fp is not None and fn is not None:
-                fn = int(fn)
-                if len(fi) == length and len(fp) == length and fn >= min_passes:
-                    forward = Stream(
-                        strand="F",
-                        seq=seq,
-                        ipd=codec.decode(fi),
-                        pw=codec.decode(fp),
-                        passes=fn,
-                        capped_ipd=codec.is_capped(fi),
-                        capped_pw=codec.is_capped(fp),
-                    )
-
-            reverse = None
-            if ri is not None and rp is not None and rn is not None:
-                rn = int(rn)
-                if len(ri) == length and len(rp) == length and rn >= min_passes:
-                    reverse = Stream(
-                        strand="R",
-                        seq=revcomp(seq),
-                        ipd=codec.decode(ri),
-                        pw=codec.decode(rp),
-                        passes=rn,
-                        capped_ipd=codec.is_capped(ri),
-                        capped_pw=codec.is_capped(rp),
-                    )
-
-            if forward is None and reverse is None:
-                continue
-            if require_both_strands and (forward is None or reverse is None):
-                continue
-
-            yield ReadKinetics(name=rec.query_name, length=length,
-                               forward=forward, reverse=reverse)
+            rk = record_to_kinetics(rec, min_passes, require_both_strands)
+            if rk is not None:
+                yield rk

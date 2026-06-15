@@ -85,12 +85,46 @@ python3 -m venv .venv
 ```bash
 # 3. (Recommended) Run the self-contained CpG positive control to confirm the
 #    model actually sees methylation before you trust it on unknown signal.
+#    Reports the detection floor in IPD-fold terms (the honest sensitivity stmt).
 .venv/bin/python -m kineticscan.cli cpg-control \
     --bam reads.hifi_kinetics.bam --model model.json \
     --records-out sample.cpg.tsv.gz
 ```
 
 Produce the kinetics-bearing BAM with `ccs --hifi-kinetics` (or `--all-kinetics`).
+
+### Depth-native scoring (`score-patches`)
+
+Where coverage is high, the molecules co-covering one exact sequence context
+*are* a matched empirical null — no parametric k-mer model needed (SPEC §5.2).
+`score-patches` consumes a pre-extracted `patches` TSV (one row per
+molecule × context offset; schema in `src/kineticscan/patches.py`) and scores
+each base against its within-patch pool, splitting **systematic modifications**
+from **sporadic damage** (SPEC §5.5) and masking CpG cytosines:
+
+```bash
+.venv/bin/python -m kineticscan.cli score-patches \
+    --patches patches.tsv.gz --bam-for-passes reads.hifi_kinetics.bam \
+    --out-prefix sample --min-depth 30 --q 0.05
+# -> sample.perbase.tsv.gz, sample.context.tsv (per-context μ/σ/π̂),
+#    sample.stretches.bed
+```
+
+### Spike-in evaluation (`spike-eval`)
+
+Given defined-lesion oligo standards and a truth table of implant sites, report
+per-lesion detectability (recovered fraction at fixed FDR), the kinetic
+footprint (mean |z| by offset around the lesion), and strand signature — the
+only route to per-lesion sensitivity claims (SPEC §11.6):
+
+```bash
+.venv/bin/python -m kineticscan.cli spike-eval \
+    --bam spikein.hifi_kinetics.bam --model model.json \
+    --truth lesions.tsv --report spikein.report.txt
+```
+
+> Run commands from the `KineticScan/` directory, or set `PYTHONPATH=src`, so
+> `python -m kineticscan.cli` resolves the package under `src/`.
 
 ### Outputs
 

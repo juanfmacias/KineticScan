@@ -129,15 +129,23 @@ def main():
                                          mu_pw_tab, rn, sigma1_ipd, sigma0_ipd,
                                          sigma1_pw, sigma0_pw, rng)
 
+            c_prob = None
             if args.meth_mode:
                 # symmetric CpG methylation: marks top-C(i) and bottom-C(i+1),
                 # with probability set by island membership.
                 s = seq
+                # per-position 5mC probability for the MM/ML tags: a low baseline
+                # for every C, raised at methylated CpG cytosines.
+                c_prob = np.where(
+                    np.frombuffer(s.encode(), dtype=np.uint8) == ord("C"),
+                    0.03, np.nan)
                 for i in range(L - 1):
                     if s[i] != "C" or s[i + 1] != "G":
                         continue
                     p_meth = args.p_meth_island if island_mask[i] else args.p_meth_bulk
                     meth = rng.random() < p_meth
+                    # Revio-like 5mC probability call (noisy), high if methylated
+                    c_prob[i] = (0.92 if meth else 0.06) + rng.normal(0, 0.03)
                     if meth:
                         yi_f[i] += args.meth_delta          # top-C, forward channel
                         k = L - 1 - (i + 1)                 # bottom-C in revcomp coords
@@ -175,6 +183,14 @@ def main():
             a.set_tag("ri", array.array("B", ri.tolist()))
             a.set_tag("rp", array.array("B", rp.tolist()))
             a.set_tag("RG", "synthetic")
+            if c_prob is not None:
+                # MM/ML 5mC tags: report every C in order (skip counts all 0),
+                # ML = per-C probability x 255 (SAM Mm/Ml spec, Revio 'C+m').
+                quals = [int(round(min(max(p, 0.0), 1.0) * 255))
+                         for p in c_prob if np.isfinite(p)]
+                if quals:
+                    a.set_tag("MM", "C+m," + ",".join("0" for _ in quals) + ";", "Z")
+                    a.set_tag("ML", array.array("B", quals))
             bam.write(a)
 
     print(f"wrote {bam_path} ({args.n_reads} reads) and {truth_path}")

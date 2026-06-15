@@ -11,22 +11,36 @@ damage and non-CpG chemical modifications**, per base, per molecule, from
 `SPEC.md` §1.
 
 ## Current state (what exists vs. what to build)
-Implemented, tested (`python -m pytest tests/` → all green):
+Implemented, tested (`python -m pytest tests/` → all green, 17 tests):
 - `src/kineticscan/codec.py` — codec-V1 decode/encode (SPEC §2.3)
 - `reader.py` — uBAM → forward/reverse kinetic streams, correct orientation (§6)
 - `model.py` — parametric k-mer context model: backoff, per-context μ & variance,
   pass-law (§5.4) — this is the **low-depth fallback**
 - `score.py` — per-base z, empirical null (scaled-t quantile fit), BH-FDR,
   strand signature, stretch calling
-- `islands.py`, `cpg_control.py` — CpG O/E + positive control (§7)
-- `tests/` — synthetic generator, evaluator, pytest suite
+- `islands.py`, `cpg_control.py` — CpG O/E + positive control (§7), now also
+  reporting the **IPD-fold detection floor** (§8)
+- `patches.py` — **depth-native detector** (§3.2, §5.2–5.5): within-patch
+  empirical null + leave-one-out p, pass-law fit, `score-patches` path,
+  **damage vs. systematic-modification** split (`classify_recurrent_vs_sporadic`),
+  CpG masking, per-context summary + stretches
+- `spike.py` — `spike-eval` per-lesion detectability / footprint / strand sig (§11.6)
+- `cli.py` — `train` / `score` / `score-patches` / `cpg-control` / `spike-eval`
+- `tests/` — synthetic generator, evaluator, pytest suite (incl. `test_patches.py`,
+  `test_spike.py`)
 
-To build (stubs + failing tests in `patches.py` / `tests/test_patches.py`):
-- within-patch **empirical null at depth** + leave-one-out p (SPEC §5.2–5.3)
-- `score-patches` path consuming the `patches` TSV (§3.2)
-- **damage vs. systematic-modification** 2-component split (§5.5)
-- `MM`/`ML` 5mC **regression** (§7.3)
-- `spike-eval` and **IPD-fold floor** reporting (§8, §11.6)
+Built but not yet wired into the end-to-end pipeline (no integrated test):
+- `patches.regress_out_methylation` — `MM`/`ML` 5mC regression (§7.3) exists as a
+  standalone transform on pools; it is **not** yet invoked by `score_patches`
+  (needs a real MM/ML source and is gated on the Phase-0 finding of whether
+  Revio MM/ML tags are present — see §14.1). Wire it in once that is confirmed.
+
+Still genuinely open:
+- Path-A direct-uBAM depth-native null (the `score-patches` path consumes the
+  pre-extracted patches TSV / Path B; the uBAM `score` path uses the parametric
+  model). A uBAM→patch-pool adapter would unify them.
+- Per-lesion sensitivity claims still require real spike-in data (§11.6 is the
+  harness; the numbers come from the data).
 
 ## How to run
 ```bash
@@ -63,10 +77,13 @@ report the 5mC Δ (the detection floor). These findings gate the design.
    methylation signal into the output.
 
 ## Suggested build order
-1. Phase 0 probe + orientation gate + CpG control on real data (report).
-2. `score-patches` + within-patch empirical null (make `tests/test_patches.py`
-   pass). This is the depth-native detector.
-3. Damage vs. systematic-modification split.
-4. `MM`/`ML` regression; CpG masking in output.
-5. IPD-fold floor reporting; `spike-eval` if spike-in data exists.
-Validate against SPEC §11 at each step; keep the synthetic harness green.
+1. Phase 0 probe + orientation gate + CpG control on real data (report).  ← still
+   to run on REAL data; the code is ready (`scripts/inspect_bam.py`, `cpg-control`).
+2. ✅ `score-patches` + within-patch empirical null (`tests/test_patches.py` green).
+3. ✅ Damage vs. systematic-modification split (`classify_recurrent_vs_sporadic`).
+4. CpG masking in output ✅; `MM`/`ML` regression implemented as a transform but
+   not yet wired into `score_patches` (gated on Phase-0 confirming MM/ML present).
+5. ✅ IPD-fold floor reporting (in `cpg-control`); ✅ `spike-eval` harness
+   (`tests/test_spike.py`) — real per-lesion numbers still need spike-in data.
+Validate against SPEC §11 at each step; keep the synthetic harness green
+(`python -m pytest tests/` → 17 passed).

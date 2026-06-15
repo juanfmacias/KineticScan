@@ -12,6 +12,8 @@ from . import model as _model
 from . import score as _score
 from . import reader
 from . import cpg_control as _cpg
+from . import patches as _patches
+from . import spike as _spike
 
 
 def _log(msg: str) -> None:
@@ -93,6 +95,24 @@ def cmd_cpg_control(args: argparse.Namespace) -> None:
         _log("fitting empirical null for z calibration")
         null = _score.fit_null_from_reads(
             cm, reader.iter_reads(args.bam, min_passes=args.min_passes))
+
+    if args.use_mm_ml:
+        _log("running MM/ML-conditioned 5mC control (methylated vs unmethylated "
+             "at matched CpG context)")
+        recs = [] if args.records_out else None
+        rep = _cpg.run_mm_ml_control(cm, args.bam, min_passes=args.min_passes,
+                                     meth_thresh=args.meth_thresh, null=null,
+                                     records_out=recs)
+        print(rep.summary())
+        if args.records_out:
+            with _open_out(args.records_out) as fh:
+                fh.write("read\tpos\tprob\tcontext\tz_fwd\tz_rev_bottom\tr_fwd\n")
+                for r in recs:
+                    fh.write(f"{r.read}\t{r.pos}\t{r.prob:.4f}\t{r.context}\t"
+                             f"{_f(r.z_fwd)}\t{_f(r.z_rev_bottom)}\t{_f(r.r_fwd)}\n")
+            _log(f"wrote per-CpG MM/ML records -> {args.records_out}")
+        return
+
     _log(f"running CpG positive control (island window={args.window} bp)")
     recs = [] if args.records_out else None
     rep = _cpg.run_cpg_control(cm, args.bam, min_passes=args.min_passes,
@@ -105,6 +125,30 @@ def cmd_cpg_control(args: argparse.Namespace) -> None:
                 fh.write(f"{r.read}\t{r.pos}\t{r.oe:.4f}\t{r.gc:.4f}\t"
                          f"{int(r.island)}\t{_f(r.z_top_fwd)}\t{_f(r.z_bot_rev)}\n")
         _log(f"wrote per-CpG records -> {args.records_out}")
+
+
+def cmd_score_patches(args: argparse.Namespace) -> None:
+    _log(f"depth-native scoring over patches {args.patches}")
+    _patches.score_patches(
+        args.patches, args.out_prefix,
+        passes_from_bam=args.bam_for_passes,
+        q_thresh=args.q, z_min=args.z_min, mask_cpg=not args.no_mask_cpg,
+        min_depth=args.min_depth)
+    _log(f"wrote {args.out_prefix}.perbase.tsv.gz, "
+         f"{args.out_prefix}.context.tsv, {args.out_prefix}.stretches.bed")
+
+
+def cmd_spike_eval(args: argparse.Namespace) -> None:
+    _log(f"spike-in evaluation against {args.truth}")
+    results = _spike.spike_eval(
+        args.bam, args.model, args.truth, q_thresh=args.q, z_min=args.z_min,
+        window=args.window, min_passes=args.min_passes)
+    out = "\n\n".join(r.summary() for r in results)
+    print(out)
+    if args.report:
+        with open(args.report, "w") as fh:
+            fh.write(out + "\n")
+        _log(f"wrote report -> {args.report}")
 
 
 def _f(x, nd: int = 4) -> str:
@@ -147,6 +191,23 @@ def build_parser() -> argparse.ArgumentParser:
                         "(default 1; raise to require multi-base runs)")
     s.set_defaults(func=cmd_score)
 
+    sp = sub.add_parser("score-patches",
+                        help="depth-native scoring over a pre-extracted patches "
+                             "TSV (within-patch empirical null, SPEC §3.2/§5.2)")
+    sp.add_argument("--patches", required=True,
+                    help="patches TSV (.gz ok); see kineticscan.patches schema")
+    sp.add_argument("--bam-for-passes", default=None,
+                    help="BAM to join fn/rn per molecule if absent from the TSV")
+    sp.add_argument("--out-prefix", required=True)
+    sp.add_argument("--z-min", type=float, default=3.0)
+    sp.add_argument("--q", type=float, default=0.05)
+    sp.add_argument("--min-depth", type=int, default=30,
+                    help="min molecules per (context,offset) to report an "
+                         "empirical p (SPEC §12; thinner pools get q=NA)")
+    sp.add_argument("--no-mask-cpg", action="store_true",
+                    help="do not mask CpG cytosines from the anomaly output")
+    sp.set_defaults(func=cmd_score_patches)
+
     c = sub.add_parser("cpg-control",
                        help="self-contained CpG-methylation positive control")
     c.add_argument("--bam", required=True)
@@ -156,9 +217,31 @@ def build_parser() -> argparse.ArgumentParser:
                    help="bp window for CpG O/E and GC (default 200)")
     c.add_argument("--no-null", action="store_true",
                    help="skip empirical-null calibration (use raw z)")
+    c.add_argument("--use-mm-ml", action="store_true",
+                   help="condition on Revio MM/ML 5mC calls: compare methylated "
+                        "vs unmethylated cytosines at matched CpG context "
+                        "(GC-confound-free; SPEC §7.3)")
+    c.add_argument("--meth-thresh", type=float, default=0.5,
+                   help="5mC probability threshold for methylated vs unmethylated "
+                        "(default 0.5; only with --use-mm-ml)")
     c.add_argument("--records-out", default=None,
                    help="optional per-CpG TSV (.gz ok) for your own plotting")
     c.set_defaults(func=cmd_cpg_control)
+
+    se = sub.add_parser("spike-eval",
+                        help="per-lesion detectability/footprint vs a spike-in "
+                             "truth table (SPEC §11.6)")
+    se.add_argument("--bam", required=True)
+    se.add_argument("--model", required=True)
+    se.add_argument("--truth", required=True,
+                    help="lesion truth TSV: read_id, pos, [strand], [lesion]")
+    se.add_argument("--report", default=None, help="optional report output path")
+    se.add_argument("--min-passes", type=int, default=3)
+    se.add_argument("--z-min", type=float, default=3.0)
+    se.add_argument("--q", type=float, default=0.05)
+    se.add_argument("--window", type=int, default=5,
+                    help="+-offsets for the kinetic footprint (default 5)")
+    se.set_defaults(func=cmd_spike_eval)
     return p
 
 
