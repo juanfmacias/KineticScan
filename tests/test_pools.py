@@ -40,7 +40,9 @@ def _frames(y):
     return codec.encode(np.expm1(np.asarray(y)))
 
 
-def _build(tmp_path):
+def _build(tmp_path, footprint=None):
+    # footprint = (read_index, start_offset, length, delta) implants a RUN of
+    # elevated genome+ bases in one read (a lesion footprint), default none.
     ref_seq = _make_ref()
     ref_fa = str(tmp_path / "ref.fa")
     with open(ref_fa, "w") as fh:
@@ -63,9 +65,13 @@ def _build(tmp_path):
             # genome+/genome- log-kinetics for this molecule (context + noise)
             vplus = base_plus + rng.normal(0, sd, L)
             vminus = base_minus + rng.normal(0, sd, L)
-            # implant a forward-strand (genome+) outlier in a few FORWARD reads
+            # implant a forward-strand (genome+) single-base outlier in a few reads
             if (not reverse) and (m // 2) < N_IMPLANT:
                 vplus[P_IMPLANT] += 1.5
+            # implant a multi-base footprint (a run) in one specific read
+            if footprint is not None and m == footprint[0] and not reverse:
+                fs, fl, fd = footprint[1], footprint[2], footprint[3]
+                vplus[fs:fs + fl] += fd
             # construct native-orientation fi/ri so the pooler recovers vplus/vminus
             if not reverse:          # fwd: genome+ = fi[q]; genome- = ri[L-1-q]
                 fi = _frames(vplus)
@@ -122,3 +128,28 @@ def test_score_region_flags_implant_on_plus_strand(tmp_path):
     assert all(float(r["z_ipd"]) > 3 for r in implant)
     # and they should not be masked / should be called non-bulk
     assert any(r["call"] in ("damage", "mod") for r in implant)
+
+
+def test_scan_footprints_flags_run_not_lone_base(tmp_path):
+    """A multi-base footprint (run) is flagged as a per-molecule call; the lone
+    loud single-base implants are NOT (they aren't runs) -- the whole point."""
+    # read r10 (forward, not in the single-base implant set) gets an 8-bp run
+    bam_path, ref_fa = _build(tmp_path, footprint=(10, 30, 8, 0.4))
+    out = str(tmp_path / "fp")
+    summ = P.scan_footprints(bam_path, ref_fa, "chrT", 0, L, out, fp_window=8,
+                             max_span=16, chunk=L + 10, min_depth=20,
+                             score_min=5.0)
+    assert summ["footprints"] >= 1, summ
+    with gzip.open(out + ".footprints.tsv.gz", "rt") as fh:
+        header = fh.readline().strip().split("\t")
+        rows = [dict(zip(header, ln.rstrip("\n").split("\t"))) for ln in fh]
+    # the implanted run in r10 over [30,38) on + is detected
+    hit = [r for r in rows if r["read_id"] == "r10" and r["strand"] == "+"
+           and int(r["start"]) <= 34 < int(r["end"])]
+    assert hit, ("no footprint on r10", rows[:6])
+    assert float(hit[0]["run_score"]) >= 5.0
+    # implanted on genome+ only -> the other strand is clean -> single_strand
+    assert hit[0]["strand_sig"] == "single_strand", hit[0]
+    # the lone single-base implants (pos 60, reads r0/r2/r4/r6) are NOT footprints
+    lone = [r for r in rows if int(r["start"]) <= 60 < int(r["end"])]
+    assert not lone, ("a single hot base was mis-called as a footprint", lone)

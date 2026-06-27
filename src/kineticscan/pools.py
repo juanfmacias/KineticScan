@@ -313,3 +313,242 @@ def score_region(bam_path: str, ref_fasta: str, chrom: str, start: int, end: int
             ws = we
     ref.close()
     return {"loci_scored": loci, "emitted": n_emit, "stretches": n_str}
+
+
+# --------------------------------------------------------------------------- #
+# Per-molecule FOOTPRINT detector
+#
+# A single read-through lesion perturbs polymerase kinetics not just at the
+# lesion base but across a ~6-10 bp footprint on THAT molecule (Clark et al. 2011:
+# 8-oxoG elevates IPD ~1-2 bp before and up to ~6 bp after the lesion). So the
+# unit of detection is a RUN of elevated z on one read, not a single base.
+#
+# Why this beats per-base testing: a single base at |z|~3 is indistinguishable
+# from the (calibrated) null tail, but a window of W adjacent bases summing to a
+# large directional z is a shape the null essentially never makes -- so a lone
+# damage EVENT becomes a confident per-molecule call without genome-wide FDR.
+# We score each read's z-track with a sliding window-sum/sqrt(W) (directional:
+# lesions raise IPD), calibrate that statistic's null empirically per chunk, and
+# emit runs in the extreme tail.
+# --------------------------------------------------------------------------- #
+def _read_z_tracks(acc: Dict[Tuple[int, str], _Accum], min_depth: int
+                   ) -> Dict[str, Dict[str, List[Tuple[int, float]]]]:
+    """Compute per-(read, locus, strand) z (within-patch null) and reorganise by
+    read: {read_id: {'+'/'-': [(refpos, z), ...]}}. z is RAW (the per-molecule
+    offset/noise that the per-locus null can't see is reported as annotations on
+    each footprint, not transformed away -- centering a right-skewed directional
+    statistic biases it)."""
+    tracks: Dict[str, Dict[str, List[Tuple[int, float]]]] = defaultdict(
+        lambda: {"+": [], "-": []})
+    for (refpos, strand), a in acc.items():
+        if len(a.ipd_y) < min_depth:
+            continue
+        y = np.array(a.ipd_y); n = np.array(a.ipd_n); cap = np.array(a.ipd_cap)
+        valid = ~cap
+        if valid.sum() < min_depth:
+            continue
+        mu, s1, s0 = _patches.fit_pass_law(y[valid], n[valid])
+        z = _patches.z_scores(_patches.PatchPool("c", refpos, strand, "IPD",
+                              y, n, a.rid), mu, np.sqrt(s1), np.sqrt(s0))
+        for rid, zz, c in zip(a.rid, z, cap):
+            if not c and np.isfinite(zz):
+                tracks[rid][strand].append((refpos, zz))
+    return tracks
+
+
+def _scan_one_track(pos: np.ndarray, zv: np.ndarray, w: int, max_span: int
+                    ) -> List[Tuple[int, int, float, float, float, int]]:
+    """Sliding window-sum/sqrt(w) over a read's sorted z-track. Returns
+    (start_pos, end_pos, score, mean_z, max_z, nbases) for windows whose w
+    consecutive covered positions span <= max_span reference bp (contiguous)."""
+    if zv.size < w:
+        return []
+    csum = np.concatenate([[0.0], np.cumsum(zv)])
+    wsum = csum[w:] - csum[:-w]                      # window sums, len N-w+1
+    span = pos[w - 1:] - pos[:pos.size - w + 1]      # ref bp spanned by each window
+    score = wsum / np.sqrt(w)
+    out = []
+    for i in range(score.size):
+        if span[i] <= max_span:
+            seg = zv[i:i + w]
+            out.append((int(pos[i]), int(pos[i + w - 1]), float(score[i]),
+                        float(seg.mean()), float(seg.max()), w))
+    return out
+
+
+def _longest_run(seq: str) -> int:
+    best = run = 1
+    for a, b in zip(seq, seq[1:]):
+        run = run + 1 if a == b else 1
+        best = max(best, run)
+    return best if seq else 0
+
+
+def complexity_class(seq: str) -> str:
+    """Classify a footprint's local reference context. Homopolymer slippage and
+    low-complexity tracts produce per-molecule kinetic runs that mimic a lesion
+    footprint, so we SPLIT them out rather than discard -- they are real events,
+    just a different class than damage. Returns 'homopolymer' / 'low_complexity'
+    / 'complex' / 'other'."""
+    s = seq.upper()
+    if not s or any(b not in "ACGT" for b in s):
+        return "other"
+    lr = _longest_run(s)
+    if lr >= 5:
+        return "homopolymer"
+    from collections import Counter
+    top2 = sum(v for _, v in Counter(s).most_common(2))
+    # perfect dinucleotide repeat (e.g. ATATAT, GTGTGT) is also low-complexity
+    dinuc = len(s) >= 6 and all(s[i] == s[i % 2] for i in range(len(s)))
+    if lr >= 4 or top2 / len(s) >= 0.85 or dinuc:
+        return "low_complexity"
+    return "complex"
+
+
+def scan_footprints(bam_path: str, ref_fasta: str, chrom: str, start: int,
+                    end: int, out_prefix: str, fp_window: int = 8,
+                    max_span: int = 16, chunk: int = 50000, overlap: int = 200,
+                    min_depth: int = 20, min_passes: int = 1,
+                    score_min: float = 6.0) -> Dict[str, int]:
+    """Per-molecule footprint scan over an aligned-BAM region. For each read,
+    slide a window along its within-patch z-track and flag directional runs
+    (lesion footprints). The window statistic's null is calibrated empirically
+    per chunk (robust median/MAD); footprints with standardized run score >=
+    score_min are emitted. Writes <out_prefix>.footprints.tsv.gz."""
+    ref = pysam.FastaFile(ref_fasta)
+    clen = ref.get_reference_length(chrom)
+    n_reads = 0
+    all_fp: List[list] = []  # [rid, s, e, strand, nb, score, mz, xz, kmer, cw, cls]
+    cs = start
+    while cs < end:
+        ce = min(cs + chunk, end)
+        acc = collect_region(bam_path, chrom, max(start, cs - overlap), ce,
+                             min_passes=min_passes)
+        tracks = _read_z_tracks(acc, min_depth)
+        per_read_hits: List[Tuple] = []
+        all_scores: List[float] = []
+        for rid, strands in tracks.items():
+            for strand, pts in strands.items():
+                if len(pts) < fp_window:
+                    continue
+                pts.sort()
+                pos = np.array([p for p, _ in pts])
+                zv = np.array([z for _, z in pts])
+                for (s, e, sc, mz, xz, nb) in _scan_one_track(pos, zv, fp_window,
+                                                              max_span):
+                    all_scores.append(sc)
+                    per_read_hits.append((rid, strand, s, e, sc, mz, xz, nb))
+        if not all_scores:
+            cs = ce
+            continue
+        sa = np.array(all_scores)
+        med = float(np.median(sa))
+        mad = float(np.median(np.abs(sa - med))) * 1.4826 or 1.0
+        n_reads += len(tracks)
+        # per-read per-strand z lookup, to test the OTHER strand of the same
+        # molecule at a footprint's span (strand signature, SPEC §6).
+        zmap = {rid: {st: dict(pts) for st, pts in strands.items()}
+                for rid, strands in tracks.items()}
+        # per-molecule per-strand QC: global offset (mean z) and noise (MAD z).
+        # High offset -> a globally-shifted molecule (spurious symmetric runs);
+        # high noise -> a chaotic / low-quality molecule. Annotated, not removed.
+        mstat: Dict[str, Dict[str, Tuple[float, float]]] = {}
+        for rid, strands in tracks.items():
+            mstat[rid] = {}
+            for st, pts in strands.items():
+                if pts:
+                    zs = np.array([z for _, z in pts])
+                    mstat[rid][st] = (float(np.mean(zs)),
+                                      float(np.median(np.abs(zs - np.median(zs)))
+                                            * 1.4826))
+        sym_min = 0.5 * score_min
+        kept: Dict[Tuple[str, str], List[Tuple]] = defaultdict(list)
+        for (rid, strand, s, e, sc, mz, xz, nb) in per_read_hits:
+            if (sc - med) / mad >= score_min and s >= cs:  # avoid overlap dup
+                kept[(rid, strand)].append((s, e, sc, mz, xz, nb))
+        for (rid, strand), hits in kept.items():
+            hits.sort()
+            merged = [hits[0]]
+            for h in hits[1:]:
+                if h[0] <= merged[-1][1] + fp_window:
+                    if h[2] > merged[-1][2]:
+                        merged[-1] = h
+                else:
+                    merged.append(h)
+            other = "-" if strand == "+" else "+"
+            odict = zmap.get(rid, {}).get(other, {})
+            for (s, e, sc, mz, xz, nb) in merged:
+                kmer = ref.fetch(chrom, s, e + 1).upper() if e + 1 <= clen else ""
+                cw = ref.fetch(chrom, max(0, s - 6), min(e + 7, clen)).upper()
+                # other strand of THIS molecule over the same span
+                ovals = [odict[p] for p in range(s, e + 1)
+                         if p in odict and np.isfinite(odict[p])]
+                if len(ovals) >= max(2, (e + 1 - s) // 2):
+                    oscore = (sum(ovals) / np.sqrt(len(ovals)) - med) / mad
+                    sig = "symmetric" if oscore >= sym_min else "single_strand"
+                else:
+                    oscore = float("nan")
+                    sig = "unpaired"
+                moff, mnoise = mstat.get(rid, {}).get(strand, (0.0, 1.0))
+                all_fp.append([rid, s, e + 1, strand, nb, (sc - med) / mad,
+                               mz, xz, oscore, sig, moff, mnoise, kmer, cw,
+                               complexity_class(cw)])
+        cs = ce
+
+    # cluster footprints by strand + overlapping position; a locus hit by many
+    # DISTINCT molecules is systematic, a lone molecule is sparse (damage-like).
+    recur_min = 3
+    locus_reads = [1] * len(all_fp)
+    by_strand: Dict[str, List[int]] = defaultdict(list)
+    for i, fp in enumerate(all_fp):
+        by_strand[fp[3]].append(i)
+    for strand, idxs in by_strand.items():
+        idxs.sort(key=lambda i: all_fp[i][1])
+        cur: List[int] = []
+        cur_end = -1
+        clusters: List[List[int]] = []
+        for i in idxs:
+            s, e = all_fp[i][1], all_fp[i][2]
+            if cur and s <= cur_end + fp_window:
+                cur.append(i); cur_end = max(cur_end, e)
+            else:
+                if cur:
+                    clusters.append(cur)
+                cur = [i]; cur_end = e
+        if cur:
+            clusters.append(cur)
+        for cl in clusters:
+            r = len(set(all_fp[i][0] for i in cl))
+            for i in cl:
+                locus_reads[i] = r
+
+    from collections import Counter
+    mol_fp = Counter(fp[0] for fp in all_fp)  # footprints per molecule
+    path = out_prefix + ".footprints.tsv.gz"
+    cols = ["read_id", "chrom", "start", "end", "strand", "n_bases", "run_score",
+            "mean_z", "max_z", "other_strand_score", "strand_sig",
+            "mol_offset", "mol_noise", "mol_footprints",
+            "locus_reads", "recurrence", "class", "ref_kmer", "context"]
+    cls_counts: Dict[str, int] = defaultdict(int)
+    recur_counts: Dict[str, int] = defaultdict(int)
+    sig_counts: Dict[str, int] = defaultdict(int)
+    with gzip.open(path, "wt") as fh:
+        fh.write("\t".join(cols) + "\n")
+        for i, fp in enumerate(all_fp):
+            (rid, s, e, strand, nb, score, mz, xz, oscore, sig,
+             moff, mnoise, kmer, cw, cls) = fp
+            recur = "recurrent" if locus_reads[i] >= recur_min else "sparse"
+            cls_counts[cls] += 1
+            recur_counts[recur] += 1
+            sig_counts[sig] += 1
+            os_str = "NA" if not np.isfinite(oscore) else f"{oscore:.3f}"
+            fh.write("\t".join([rid, chrom, str(s), str(e), strand, str(nb),
+                f"{score:.3f}", f"{mz:.3f}", f"{xz:.3f}", os_str, sig,
+                f"{moff:.3f}", f"{mnoise:.3f}", str(mol_fp[rid]),
+                str(locus_reads[i]), recur, cls, kmer, cw]) + "\n")
+    ref.close()
+    out = {"reads_scanned": n_reads, "footprints": len(all_fp)}
+    out.update({f"class_{k}": v for k, v in cls_counts.items()})
+    out.update({f"recur_{k}": v for k, v in recur_counts.items()})
+    out.update({f"sig_{k}": v for k, v in sig_counts.items()})
+    return out
