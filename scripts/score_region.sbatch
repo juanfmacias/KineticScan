@@ -4,12 +4,12 @@
 #SBATCH --time=06:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=48G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/score_region.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/score_region.%j.out
 # Usage: sbatch score_region.sbatch <aligned.bam> <chrom> <start> <end> <out_prefix> [min_depth]
 set -uo pipefail
-cd /scratch/hllab/Juan/Alberts_Code/KineticScan
+cd /scratch/twlab/Juan/Alberts_Code/KineticScan
 export PYTHONPATH=src
-REF=/scratch/hllab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
+REF=/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
 BAM="${1:?aligned bam}"; CHROM="${2:?chrom}"; START="${3:?start}"; END="${4:?end}"
 OUT="${5:?out prefix}"; MINDP="${6:-12}"
 

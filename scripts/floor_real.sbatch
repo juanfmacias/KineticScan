@@ -4,14 +4,14 @@
 #SBATCH --time=06:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/floor_real.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/floor_real.%j.out
 
 set -euo pipefail
-cd /scratch/hllab/Juan/Alberts_Code/KineticScan
+cd /scratch/twlab/Juan/Alberts_Code/KineticScan
 export PYTHONPATH=src
 
-BAM="/scratch/hllab/Juan/KRAMtools/Second_Split_Test/m64076_220216_013707-bc1016.fixed_kinetics.hifi_reads.bam"
-WORK=/scratch/hllab/Juan/KineticScan_data/floor_work
+BAM="/scratch/twlab/Juan/KRAMtools/Second_Split_Test/m64076_220216_013707-bc1016.fixed_kinetics.hifi_reads.bam"
+WORK=/scratch/twlab/Juan/KineticScan_data/floor_work
 mkdir -p "$WORK"
 SUB="$WORK/subset25k.bam"
 MODEL="$WORK/subset25k.model.json"

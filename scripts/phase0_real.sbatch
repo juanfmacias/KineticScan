@@ -4,13 +4,13 @@
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/phase0_real.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/phase0_real.%j.out
 
 set -euo pipefail
-cd /scratch/hllab/Juan/Alberts_Code/KineticScan
+cd /scratch/twlab/Juan/Alberts_Code/KineticScan
 export PYTHONPATH=src
 
-BAM="/scratch/hllab/Juan/KRAMtools/Second_Split_Test/m64076_220216_013707-bc1016.fixed_kinetics.hifi_reads.bam"
+BAM="/scratch/twlab/Juan/KRAMtools/Second_Split_Test/m64076_220216_013707-bc1016.fixed_kinetics.hifi_reads.bam"
 
 echo "host: $(hostname)   started: $(date)"
 echo "bam : $BAM"

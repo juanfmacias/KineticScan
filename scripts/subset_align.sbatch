@@ -4,12 +4,12 @@
 #SBATCH --time=15:00:00
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=80G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/subset_align.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/subset_align.%j.out
 set -uo pipefail
 PB=/home/juanfmacias/software/miniconda3/envs/pbtools/bin
-REF=/scratch/hllab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
-PARTIAL=/scratch/hllab/Juan/KRAMtools/Analysis_by_alignments/m84046_230703_225306_s4.hifi_reads.default.bam
-WORK=/scratch/hllab/Juan/KineticScan_data/align_work
+REF=/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
+PARTIAL=/scratch/twlab/Juan/KRAMtools/Analysis_by_alignments/m84046_230703_225306_s4.hifi_reads.default.bam
+WORK=/scratch/twlab/Juan/KineticScan_data/align_work
 mkdir -p "$WORK"
 SUB="$WORK/subset.bam"
 ALN="$WORK/subset.chm13.bam"

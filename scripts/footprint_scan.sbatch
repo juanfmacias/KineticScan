@@ -4,12 +4,12 @@
 #SBATCH --time=06:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/footprint_scan.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/footprint_scan.%j.out
 # Usage: sbatch footprint_scan.sbatch <aligned.bam> <chrom> <start> <end> <out_prefix> [score_min]
 set -uo pipefail
-cd /scratch/hllab/Juan/Alberts_Code/KineticScan
+cd /scratch/twlab/Juan/Alberts_Code/KineticScan
 export PYTHONPATH=src
-REF=/scratch/hllab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
+REF=/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
 BAM="${1:?}"; CHROM="${2:?}"; START="${3:?}"; END="${4:?}"; OUT="${5:?}"; SMIN="${6:-6.0}"
 
 echo "host: $(hostname)  $(date)"

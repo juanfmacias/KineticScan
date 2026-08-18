@@ -4,13 +4,13 @@
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=64G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/align_pbmm2.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/align_pbmm2.%j.out
 
 # Align a PacBio HiFi uBAM to CHM13, PRESERVING kinetics (no --strip), sorted+indexed.
 # Usage: sbatch align_pbmm2.sbatch <input.ubam> <output_prefix>
 set -euo pipefail
 PB=/home/juanfmacias/software/miniconda3/envs/pbtools/bin
-REF=/scratch/hllab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
+REF=/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
 IN="${1:?need input uBAM}"
 OUTPREFIX="${2:?need output prefix}"
 OUT="${OUTPREFIX}.chm13.bam"

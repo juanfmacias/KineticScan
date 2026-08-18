@@ -4,13 +4,13 @@
 #SBATCH --time=03:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --output=/scratch/hllab/Juan/KineticScan_data/logs/mmml_control_real.%j.out
+#SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/mmml_control_real.%j.out
 
 set -euo pipefail
-cd /scratch/hllab/Juan/Alberts_Code/KineticScan
+cd /scratch/twlab/Juan/Alberts_Code/KineticScan
 export PYTHONPATH=src
 
-WORK=/scratch/hllab/Juan/KineticScan_data/floor_work
+WORK=/scratch/twlab/Juan/KineticScan_data/floor_work
 SUB="$WORK/subset25k.bam"
 MODEL="$WORK/subset25k.model.json"
 
