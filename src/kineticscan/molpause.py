@@ -140,8 +140,10 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
         k = np.array([int((zs[dg == i] >= t).sum()) for i in range(10)])
         ok = np.isfinite(r) & (k >= 10)
         if ok.sum() >= 4 and k.sum() >= MIN_K_BETA:
-            # r - theta = c (1 - theta), weighted least squares (weights ~ counts)
-            x, y, w = 1 - mth[ok], r[ok] - mth[ok], k[ok].astype(float)
+            # r - theta = c (1 - theta), weighted least squares. Var(r_d) ~ r_d^2 / k_d
+            # (Poisson), so w = k / r^2; weighting by k alone over-weights the
+            # pause-prone deciles by r^2 and pushed c(4-5) to 0 (quiet third 1.4x held out)
+            x, y, w = 1 - mth[ok], r[ok] - mth[ok], k[ok] / np.maximum(r[ok], 1e-9) ** 2
             raw.append(float(np.sum(w * x * y) / np.sum(w * x * x)))
         else:
             raw.append(np.nan)
