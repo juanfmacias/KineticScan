@@ -90,7 +90,8 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                    frac: float = 1.0, min_passes: int = 3, seed: int = 0,
                    stats: Optional[Dict[str, int]] = None,
                    start_in_region: bool = True,
-                   rcodes: Optional[np.ndarray] = None):
+                   rcodes: Optional[np.ndarray] = None,
+                   keep_censored: bool = False):
     """Yield clean observations from primary reads in chrom:[start,end), one
     dict per (read, strand) with any kept positions:
       ctx (N, 2A+1) uint8 read-oriented context, y_ipd / y_pw float32
@@ -178,8 +179,9 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                 else:
                     qk, ik = qs, idx
                 cp = ipd[ik]
-                ok = cp != 255                    # right-censored: excluded (SPEC §12)
-                qk, ik, cp = qk[ok], ik[ok], cp[ok]
+                cens = cp == 255                  # right-censored (SPEC §2.3, §12)
+                if not keep_censored:
+                    qk, ik, cp, cens = qk[~cens], ik[~cens], cp[~cens], cens[~cens]
                 if qk.size == 0:
                     continue
                 rk = r[qk]
@@ -189,7 +191,8 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                 yield dict(ctx=win,
                            y_ipd=np.log1p(codec.decode(cp)).astype(np.float32),
                            y_pw=np.log1p(codec.decode(pw[ik])).astype(np.float32),
-                           n=int(npass), strand=strand, pos=rk)
+                           n=int(npass), strand=strand, pos=rk,
+                           qname=rec.query_name, qpos=qk, censored=cens)
 
 
 def has_cg(ctx: np.ndarray) -> np.ndarray:

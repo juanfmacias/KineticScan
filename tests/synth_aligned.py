@@ -19,12 +19,16 @@ from kineticscan import codec
 
 def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                      ref_len=40_000, n_reads=500, read_len=4000, outlier_frac=0.0,
-                     outlier_delta=3.0, implants=(), pass_range=(3, 26), site_effect_sd=0.0, seed=11):
+                     outlier_delta=3.0, implants=(), pass_range=(3, 26), site_effect_sd=0.0, seed=11,
+                     mol_implant_rate=0.0, mol_implant_delta=2.0, truth_out=None):
     """mu_ipd(ctx) / kappa_ipd(ctx) / mu_pw(ctx): functions of read-oriented
     context rows (N, 2A+1), centre at A. implants: iterable of
     (refpos, strand(+1/-1), delta). site_effect_sd: a fixed N(0, sd^2) offset
     per (refpos, strand), shared by all molecules -- the model error tau^2 the
-    context expectation cannot explain. Returns (bam, fasta, ref_codes)."""
+    context expectation cannot explain. mol_implant_rate: per (molecule, strand,
+    base) probability of a SPORADIC shift of mol_implant_delta in that molecule
+    only; each one is appended to `truth_out` as (read_name, strand, refpos).
+    Returns (bam, fasta, ref_codes)."""
     rng = np.random.default_rng(seed)
     rc = rng.integers(0, 4, ref_len).astype(np.uint8)
     ref = "".join("ACGT"[c] for c in rc)
@@ -65,6 +69,11 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                     rr = r[ok]
                     for j in np.flatnonzero([(int(x), strand) in imp for x in rr]):
                         y[j] += imp[(int(rr[j]), strand)]
+                if mol_implant_rate:
+                    hitm = rng.random(y.size) < mol_implant_rate
+                    y[hitm] += mol_implant_delta
+                    if truth_out is not None:
+                        truth_out.extend((f"r{i}", strand, int(x)) for x in r[ok][hitm])
                 ys[ok] = y
                 pws[ok] = mu_pw(w) + rng.normal(0, pw_sd, w.shape[0])
             enc = lambda v: array.array("B", codec.encode(np.expm1(v)).tolist())
