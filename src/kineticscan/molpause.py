@@ -109,9 +109,11 @@ def prior_from_halves(KA, EA, KB, EB):
 
 
 def share_indep(z: np.ndarray, meta: Dict) -> np.ndarray:
-    """c(z): molecule-independent share of the slow tail at depth z."""
-    t, c = np.array(meta["t"]), np.array(meta["c"])
-    return np.interp(np.asarray(z, float), t, c, left=c[0], right=1.0)
+    """c(z): molecule-independent share of the slow tail at depth z. Anchored at
+    c(0) = 1 (P(z >= 0) ~ 1/2 for every molecule: the body does not depend on the
+    molecule), interpolated to the fitted grid from 2 SD on, 1 beyond it."""
+    t, c = np.concatenate([[0.0], meta["t"]]), np.concatenate([[1.0], meta["c"]])
+    return np.interp(np.asarray(z, float), t, c, left=1.0, right=1.0)
 
 
 def factor(theta: np.ndarray, z: np.ndarray, meta: Dict) -> np.ndarray:
