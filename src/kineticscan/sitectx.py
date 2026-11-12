@@ -1,0 +1,298 @@
+"""Read-oriented sequence-context sampling from an ALIGNED HiFi BAM, and
+context-window selection for the per-site expected-kinetics model.
+
+Design: Analysis/LongRead/KineticScan/Design_v0_SiteLevel_SequenceExpectation.md
+(Juan, 2026-11-11: background = kinetics expected for the base's sequence
+context; the question is per SITE).
+
+Observation = one molecule-strand's kinetics at one reference position. Strand
+labels follow pools.py: '+' is the molecule strand whose read sequence runs
+along reference+ (its IPD at ref pos r is p_ipd[q]); '-' is the other strand
+of the same molecule, measured at the flipped index L-1-q. The strand/index
+mapping is the one pools.py validated on real pbmm2 output (orientation check
+PASS, job 42423540); it is reused verbatim here.
+
+Contexts are stored in READ (synthesis) orientation of the measured strand:
+ctx[A + j] is the base j positions after the measured base along that strand's
+5'->3' direction. For '+' that is ref[r + j]; for '-' it is comp(ref[r - j]),
+i.e. revcomp(ref[r-A .. r+A]). Pooling the two strands into one context model
+is DECISIONS.md #6 (a context and its revcomp are the same kinetic
+environment); orienting by read keeps "upstream/downstream of the polymerase"
+meaningful for an asymmetric window.
+
+An observation is kept only when the read matches the reference exactly over the
+whole +-A window (no mismatch, no indel), so het SNPs and read errors cannot
+masquerade as kinetic events (the inherited pools.py keeps mismatches).
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from typing import Dict, List, Optional
+
+import numpy as np
+import pysam
+
+from . import codec
+
+_CODE = np.full(256, 255, dtype=np.uint8)
+for _i, _b in enumerate(b"ACGT"):
+    _CODE[_b] = _i
+    _CODE[ord(chr(_b).lower())] = _i
+_COMP_CODE = np.array([3, 2, 1, 0], dtype=np.uint8)  # A<->T, C<->G on codes
+
+
+def encode_seq(s: str) -> np.ndarray:
+    """ASCII sequence -> uint8 codes A0 C1 G2 T3, anything else 255."""
+    return _CODE[np.frombuffer(s.encode("ascii"), dtype=np.uint8)]
+
+
+def _refmap_from_cigar(rec: pysam.AlignedSegment, L: int) -> np.ndarray:
+    """refmap[q] = reference position aligned to query q (M/=/X), else -1.
+    Same content as get_aligned_pairs(matches_only=True), built per CIGAR op
+    instead of per base (a 20 kb read is a few hundred ops)."""
+    refmap = np.full(L, -1, dtype=np.int64)
+    q, r = 0, rec.reference_start
+    for op, ln in rec.cigartuples:
+        if op in (0, 7, 8):            # M, =, X
+            refmap[q:q + ln] = np.arange(r, r + ln)
+            q += ln; r += ln
+        elif op in (1, 4):             # I, S consume query
+            q += ln
+        elif op in (2, 3):             # D, N consume reference
+            r += ln
+        # H (5), P (6) consume neither
+    return refmap
+
+
+def _clean_centres(good: np.ndarray, d: np.ndarray, A: int) -> np.ndarray:
+    """Boolean mask over read positions q: True where q-A..q+A are all exact
+    reference matches lying on one ungapped diagonal (constant ref-q offset)."""
+    Lq = good.size
+    out = np.zeros(Lq, dtype=bool)
+    if Lq < 2 * A + 1:
+        return out
+    bad = (~good).astype(np.int64)
+    brk = np.zeros(Lq, dtype=np.int64)            # brk[q]=1: diagonal changes q-1 -> q
+    brk[1:] = (d[1:] != d[:-1]).astype(np.int64)
+    cb = np.concatenate([[0], np.cumsum(bad)])
+    ck = np.concatenate([[0], np.cumsum(brk)])
+    q = np.arange(A, Lq - A)
+    nbad = cb[q + A + 1] - cb[q - A]
+    nbrk = ck[q + A + 1] - ck[q - A + 1]           # breaks strictly inside window
+    out[q] = (nbad == 0) & (nbrk == 0)
+    return out
+
+
+def sample_region(bam_path: str, ref_fasta: str, chrom: str,
+                  start: int = 0, end: Optional[int] = None, A: int = 12,
+                  frac: float = 0.002, min_passes: int = 3, seed: int = 0
+                  ) -> Dict[str, np.ndarray]:
+    """Sample clean observations from primary reads in chrom:[start,end).
+
+    Returns arrays: ctx (N, 2A+1) uint8, y_ipd/y_pw float32 (log1p frames),
+    n uint8 (strand pass count, capped 255), strand int8 (+1/-1), pos int64
+    (reference position), has_cg bool (window contains a CG dinucleotide in
+    read orientation; CpG is a control, not training data -- README/SPEC §7)."""
+    rng = np.random.default_rng(seed)
+    with pysam.FastaFile(ref_fasta) as fa:
+        clen = fa.get_reference_length(chrom)
+        end = clen if end is None else min(end, clen)
+        rcodes = encode_seq(fa.fetch(chrom, 0, clen))
+    W = 2 * A + 1
+    offs = np.arange(-A, A + 1)
+    ctx_l: List[np.ndarray] = []; yi_l: List[np.ndarray] = []; yp_l: List[np.ndarray] = []
+    n_l: List[np.ndarray] = []; s_l: List[np.ndarray] = []; p_l: List[np.ndarray] = []
+    stats = dict(reads_seen=0, reads_used=0, no_kinetics=0, positions_clean=0)
+    with pysam.AlignmentFile(bam_path, "rb") as bam:
+        for rec in bam.fetch(chrom, start, end):
+            if rec.is_secondary or rec.is_supplementary or rec.is_unmapped:
+                continue
+            if rec.reference_start < start:   # count each read in one region only
+                continue
+            stats["reads_seen"] += 1
+            if not all(rec.has_tag(t) for t in ("fi", "ri", "fp", "rp", "fn", "rn")):
+                stats["no_kinetics"] += 1
+                continue
+            L = rec.query_length
+            fi = np.asarray(rec.get_tag("fi"), dtype=np.uint8)
+            ri = np.asarray(rec.get_tag("ri"), dtype=np.uint8)
+            fp = np.asarray(rec.get_tag("fp"), dtype=np.uint8)
+            rp = np.asarray(rec.get_tag("rp"), dtype=np.uint8)
+            # A strand with zero passes carries an EMPTY fi/fp (or ri/rp) array
+            # while the tag is still present (seen on ~6% of HG01081 s4 reads).
+            # Judge each strand on its own; drop only the empty one.
+            f_ok = fi.size == fp.size == L
+            r_ok = ri.size == rp.size == L
+            if not (f_ok or r_ok):
+                stats["no_kinetics"] += 1
+                continue
+            if not (f_ok and r_ok):
+                stats["one_strand_empty"] = stats.get("one_strand_empty", 0) + 1
+            fn, rn = int(rec.get_tag("fn")), int(rec.get_tag("rn"))
+            if not f_ok:
+                fn = -1                 # never passes min_passes
+            if not r_ok:
+                rn = -1
+            if not rec.is_reverse:      # pools.py mapping, verbatim
+                p_ipd, p_pw, p_n, m_ipd, m_pw, m_n = fi, fp, fn, ri, rp, rn
+            else:
+                p_ipd, p_pw, p_n, m_ipd, m_pw, m_n = ri, rp, rn, fi, fp, fn
+            refmap = _refmap_from_cigar(rec, L)
+            if not (refmap >= 0).any():
+                continue
+            qseq = encode_seq(rec.query_sequence)
+            good = refmap >= 0
+            good[good] = qseq[good] == rcodes[refmap[good]]
+            good &= qseq != 255
+            d = np.where(refmap >= 0, refmap - np.arange(L), -10**12 - np.arange(L))
+            clean = _clean_centres(good, d, A)
+            r = refmap
+            clean &= (r >= max(start, A)) & (r < min(end, clen - A))
+            qs = np.flatnonzero(clean)
+            stats["positions_clean"] += int(qs.size)
+            if qs.size == 0:
+                continue
+            stats["reads_used"] += 1
+            for strand, ipd, pw, npass, idx in (
+                    (+1, p_ipd, p_pw, p_n, qs),
+                    (-1, m_ipd, m_pw, m_n, L - 1 - qs)):
+                if npass < 0 or npass < min_passes:
+                    continue
+                keep = rng.random(qs.size) < frac
+                if not keep.any():
+                    continue
+                qk, ik = qs[keep], idx[keep]
+                cp = ipd[ik]
+                ok = cp != 255                    # right-censored: excluded (SPEC §12)
+                qk, ik, cp = qk[ok], ik[ok], cp[ok]
+                rk = r[qk]
+                win = rcodes[rk[:, None] + offs[None, :]]
+                if strand < 0:
+                    win = _COMP_CODE[win[:, ::-1]]
+                ctx_l.append(win)
+                yi_l.append(np.log1p(codec.decode(cp)).astype(np.float32))
+                yp_l.append(np.log1p(codec.decode(pw[ik])).astype(np.float32))
+                n_l.append(np.full(qk.size, min(npass, 255), dtype=np.uint8))
+                s_l.append(np.full(qk.size, strand, dtype=np.int8))
+                p_l.append(rk)
+    if ctx_l:
+        ctx = np.concatenate(ctx_l)
+        out = dict(ctx=ctx, y_ipd=np.concatenate(yi_l), y_pw=np.concatenate(yp_l),
+                   n=np.concatenate(n_l), strand=np.concatenate(s_l),
+                   pos=np.concatenate(p_l))
+    else:
+        out = dict(ctx=np.zeros((0, W), np.uint8), y_ipd=np.zeros(0, np.float32),
+                   y_pw=np.zeros(0, np.float32), n=np.zeros(0, np.uint8),
+                   strand=np.zeros(0, np.int8), pos=np.zeros(0, np.int64))
+    c = out["ctx"]
+    out["has_cg"] = ((c[:, :-1] == 1) & (c[:, 1:] == 2)).any(axis=1)
+    out["stats"] = stats
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Context-window selection
+# --------------------------------------------------------------------------- #
+def _cell_means(keys: np.ndarray, y: np.ndarray, nkeys: int):
+    cnt = np.bincount(keys, minlength=nkeys)
+    s = np.bincount(keys, weights=y, minlength=nkeys)
+    return cnt, s
+
+
+def heldout_r2(ctx: np.ndarray, y: np.ndarray, train: np.ndarray,
+               offsets: List[int], A: int, min_count: int = 20,
+               parent_pred: Optional[np.ndarray] = None) -> (float, np.ndarray):
+    """Held-out R^2 of a cell-mean model on the context bases at `offsets`
+    (relative to the measured base, read orientation). Cells with fewer than
+    `min_count` training observations back off to `parent_pred` (the
+    prediction of the model without the newest offset), else the train mean.
+    Returns (R2 on ~train, prediction for every observation)."""
+    k = len(offsets)
+    key = np.zeros(y.size, dtype=np.int64)
+    for o in offsets:
+        key = key * 4 + ctx[:, A + o].astype(np.int64)
+    nkeys = 4 ** k
+    cnt, s = _cell_means(key[train], y[train], nkeys)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = s / cnt
+    fallback = (parent_pred if parent_pred is not None
+                else np.full(y.size, float(y[train].mean())))
+    ok = cnt[key] >= min_count
+    pred = np.where(ok, mean[key], fallback)
+    te = ~train
+    sst = float(((y[te] - y[te].mean()) ** 2).sum())
+    sse = float(((y[te] - pred[te]) ** 2).sum())
+    return 1.0 - sse / sst, pred
+
+
+def marginal_r2(ctx: np.ndarray, y: np.ndarray, train: np.ndarray, A: int
+                ) -> Dict[int, float]:
+    """Held-out R^2 of the single base at each offset alone."""
+    return {o: heldout_r2(ctx, y, train, [o], A)[0] for o in range(-A, A + 1)}
+
+
+def greedy_window(ctx: np.ndarray, y: np.ndarray, train: np.ndarray, A: int,
+                  max_k: int = 12, min_count: int = 20) -> List[Dict]:
+    """Forward selection of context offsets by held-out R^2. Each step adds the
+    offset that most raises held-out R^2; the sparse-cell backoff means the
+    curve flattens when data run out, so read the gains, not just the end."""
+    chosen: List[int] = []
+    pred = None
+    steps = []
+    prev = 0.0
+    for _ in range(max_k):
+        best = None
+        for o in range(-A, A + 1):
+            if o in chosen:
+                continue
+            r2, pr = heldout_r2(ctx, y, train, chosen + [o], A, min_count, pred)
+            if best is None or r2 > best[0]:
+                best = (r2, o, pr)
+        r2, o, pr = best
+        chosen.append(o); pred = pr
+        steps.append(dict(k=len(chosen), added=o, offsets=sorted(chosen),
+                          heldout_r2=r2, gain=r2 - prev))
+        prev = r2
+    return steps
+
+
+def split_by_block(pos: np.ndarray, block: int = 100_000, seed: int = 0) -> np.ndarray:
+    """Train/test split by reference block so one site never sits on both
+    sides (its molecules share a true value). Returns train mask."""
+    b = pos // block
+    h = (b * 2654435761 + seed) % 2**32
+    return (h % 2) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Provenance (role invariant: chemistry + ccs/basecaller + producing job)
+# --------------------------------------------------------------------------- #
+def provenance(bam_path: str, params: Dict) -> Dict:
+    with pysam.AlignmentFile(bam_path, "rb") as bam:
+        h = bam.header.to_dict()
+    rg = []
+    for g in h.get("RG", []):
+        ds = dict(kv.split("=", 1) for kv in g.get("DS", "").split(";") if "=" in kv)
+        rg.append({"ID": g.get("ID"), "PU": g.get("PU"), "LB": g.get("LB"),
+                   **{k: ds.get(k) for k in ("READTYPE", "BINDINGKIT", "SEQUENCINGKIT",
+                                             "BASECALLERVERSION", "FRAMERATEHZ")}})
+    pg = [{"ID": p.get("ID"), "PN": p.get("PN"), "VN": p.get("VN")} for p in h.get("PG", [])]
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        commit = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
+                               capture_output=True, text=True).stdout.strip() != ""
+    except OSError:
+        commit, dirty = "unknown", True
+    return {"bam": os.path.abspath(bam_path), "read_groups": rg, "programs": pg,
+            "kineticscan_commit": commit, "kineticscan_dirty": dirty,
+            "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+            "host": os.uname().nodename, "params": params}
+
+
+def write_json(obj, path: str) -> None:
+    with open(path, "w") as fh:
+        json.dump(obj, fh, indent=1, default=float)
