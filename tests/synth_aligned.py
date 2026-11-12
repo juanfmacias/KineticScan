@@ -21,7 +21,9 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                      ref_len=40_000, n_reads=500, read_len=4000, outlier_frac=0.0,
                      outlier_delta=3.0, implants=(), pass_range=(3, 26), site_effect_sd=0.0, seed=11,
                      mol_implant_rate=0.0, mol_implant_delta=2.0, truth_out=None,
-                     mol_offset_sd=0.0, pause_rate=None, pause_mean=0.6, site_pause=()):
+                     mol_offset_sd=0.0, pause_rate=None, pause_mean=0.6, site_pause=(),
+                     pause_cluster=0.0, seg_prob=0.0, seg_len=(15, 25), seg_delta_ipd=1.0,
+                     seg_delta_pw=0.0, seg_truth=None):
     """mu_ipd(ctx) / kappa_ipd(ctx) / mu_pw(ctx): functions of read-oriented
     context rows (N, 2A+1), centre at A. implants: iterable of
     (refpos, strand(+1/-1), delta). site_effect_sd: a fixed N(0, sd^2) offset
@@ -34,6 +36,12 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
     of a sporadic PAUSE, adding Exp(pause_mean) to log IPD (the real right-
     skewed tail); site_pause: (refpos, strand, prob) overrides that probability
     at chosen sites (a site with excess pausing across molecules).
+    pause_cluster: probability that a pause extends to the next base (runs of
+    pauses, geometric length; real pauses cluster at short range).
+    seg_prob: per (molecule, strand) probability of one SLOW SEGMENT of
+    seg_len (lo, hi) consecutive reference bases, shifting log IPD by
+    seg_delta_ipd and log PW by seg_delta_pw; truth appended to `seg_truth` as
+    (read_name, strand, ref_start, ref_end_inclusive).
     Returns (bam, fasta, ref_codes)."""
     rng = np.random.default_rng(seed)
     rc = rng.integers(0, 4, ref_len).astype(np.uint8)
@@ -84,14 +92,28 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                         rr = r[ok]
                         for j in np.flatnonzero([(int(x), strand) in spz for x in rr]):
                             pr[j] = spz[(int(rr[j]), strand)]
-                    y += (rng.random(y.size) < pr) * rng.exponential(pause_mean, y.size)
+                    hitp = rng.random(y.size) < pr
+                    if pause_cluster:
+                        for j in np.flatnonzero(hitp):
+                            k = j + 1
+                            while k < y.size and rng.random() < pause_cluster:
+                                hitp[k] = True; k += 1
+                    y += hitp * rng.exponential(pause_mean, y.size)
                 if mol_implant_rate:
                     hitm = rng.random(y.size) < mol_implant_rate
                     y[hitm] += mol_implant_delta
                     if truth_out is not None:
                         truth_out.extend((f"r{i}", strand, int(x)) for x in r[ok][hitm])
+                pwv = mu_pw(w) + rng.normal(0, pw_sd, w.shape[0])
+                if seg_prob and rng.random() < seg_prob:
+                    ln = int(rng.integers(seg_len[0], seg_len[1] + 1))
+                    j0 = int(rng.integers(200, y.size - ln - 200))
+                    y[j0:j0 + ln] += seg_delta_ipd; pwv[j0:j0 + ln] += seg_delta_pw
+                    if seg_truth is not None:
+                        rr = r[ok]
+                        seg_truth.append((f"r{i}", strand, int(rr[j0]), int(rr[j0 + ln - 1])))
                 ys[ok] = y
-                pws[ok] = mu_pw(w) + rng.normal(0, pw_sd, w.shape[0])
+                pws[ok] = pwv
             enc = lambda v: array.array("B", codec.encode(np.expm1(v)).tolist())
             if not rev:
                 fi, fp = enc(yp), enc(pwp); ri, rp = enc(ym[::-1]), enc(pwm[::-1])
