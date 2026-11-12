@@ -164,6 +164,35 @@ def main():
                 m = odd & (grp == gi)
                 for x in xs:
                     tert_rows.append((reg, meth, gname, x, float(np.mean(np.minimum(pv[m], 1) <= x))))
+    # How does a molecule's pause propensity (theta, from even positions, band 4-8)
+    # carry into the tail at each depth t? Odd-position survival by theta decile,
+    # relative to all molecules: beta(t) = slope of log ratio on log mean theta.
+    tgrid = np.arange(2.0, 10.01, 0.5)
+    dec_rows, beta_rows = [], []
+    zs = np.concatenate([v["z"][v["odd"]] for _, v in keep_d])
+    ths = np.concatenate([v["th_m"][v["ms"]][v["odd"]] for _, v in keep_d])
+    qs = np.quantile(ths, np.linspace(0, 1, 11)); dg = np.clip(np.searchsorted(qs, ths, side="right") - 1, 0, 9)
+    S_all = np.array([np.mean(zs >= t) for t in tgrid])
+    mth = np.array([np.exp(np.mean(np.log(ths[dg == i]))) for i in range(10)])
+    for i in range(10):
+        zi = zs[dg == i]
+        for ti, t in enumerate(tgrid):
+            k = int((zi >= t).sum())
+            dec_rows.append((i + 1, float(mth[i]), float(t), k, int(zi.size), float(k / zi.size / S_all[ti])))
+    for ti, t in enumerate(tgrid):
+        r = np.array([row[5] for row in dec_rows if row[2] == t]); ks = np.array([row[3] for row in dec_rows if row[2] == t])
+        ok = (r > 0) & (ks >= 10)
+        b = float(np.polyfit(np.log(mth[ok]), np.log(r[ok]), 1, w=np.sqrt(ks[ok]))[0]) if ok.sum() >= 4 else float("nan")
+        beta_rows.append((float(t), b, int(ks.sum())))
+    with open(os.path.join(a.outdir, "tail_by_theta_decile.tsv"), "w") as fh:
+        fh.write("decile\ttheta_geomean\tt\tk\tn\tratio_to_all\n")
+        for r in dec_rows:
+            fh.write("\t".join(str(q) for q in r) + "\n")
+    with open(os.path.join(a.outdir, "beta_by_t.tsv"), "w") as fh:
+        fh.write("t\tbeta\tk_total\n")
+        for r in beta_rows:
+            fh.write("\t".join(str(q) for q in r) + "\n")
+    print("beta(t)", [(r[0], round(r[1], 3), r[2]) for r in beta_rows])
     with open(os.path.join(a.outdir, "calib_by_propensity.tsv"), "w") as fh:
         fh.write("region\tmethod\tgroup\tx\tfrac\n")
         for r in tert_rows:
