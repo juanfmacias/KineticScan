@@ -21,6 +21,19 @@ candidate windows, by summing cells over the offsets a candidate leaves out.
 
 The model-error term tau^2 (Design_v0 §4) needs site-level aggregation and is
 a separate step; it is NOT fitted here.
+
+v2 (spec "normalize"/"tail", MolScore_v0 entry 2026-11-12):
+- Molecule-strand normalization. Each (read, strand) has its own kinetic speed
+  (z autocorrelation 0.26 at 200 bp on HG01081 s4). From pass 2 on, every
+  (read, strand) is shifted by its own median residual against the PASS-1
+  means (stored as mu1, so scoring normalizes exactly as training did).
+- Pass 3, the pause-tail model. The per-molecule residual tail is strongly
+  right-skewed (polymerase pausing), so background for a single observation
+  is measured, not assumed: the genome-wide survival S(z) of the final z on
+  a fine grid, a per-pass-bin factor f_b, and a per-context propensity rho_c
+  (empirical-Bayes shrunk, window chosen by held-out Poisson likelihood):
+      P(Z >= z | context c, pass bin b) = S(z) * f_b * rho_c
+  i.e. "slow for its context", matching the site-level definition.
 """
 from __future__ import annotations
 
@@ -79,9 +92,35 @@ def _add_bincount(dst: Dict[str, np.ndarray], key: np.ndarray, y: np.ndarray,
     dst[prefix + "q"] += np.bincount(key, weights=y.astype(np.float64) ** 2, minlength=n)
 
 
+def _mol_offset(ctx, y, mu1, offsets, A, cg):
+    """Median residual of one (read, strand) against the pass-1 means, over its
+    CG-free observations in populated cells; 0 if fewer than MIN_MOL_OBS."""
+    d = y - mu1[keys(ctx, A, offsets)]
+    use = (~cg) & np.isfinite(d)
+    return float(np.median(d[use])) if use.sum() >= MIN_MOL_OBS else 0.0
+
+
+MIN_MOL_OBS = 20
+Z_LO, Z_HI, DZ = -20.0, 60.0, 0.05
+Z_EDGES = np.arange(Z_LO, Z_HI + DZ / 2, DZ)          # bin j = [edge_j, edge_j+1)
+NH = Z_EDGES.size - 1
+TAIL_T = [3.0, 4.0, 5.0, 6.0]                          # slow-side thresholds counted per cell
+TAIL_T0 = 4.0                                          # the one rho is fitted at
+# The empirical survival is trusted only up to Z_FIT_HI. Beyond it the pause
+# tail is EXTRAPOLATED (exponential fitted over [Z_FIT_HI - 3, Z_FIT_HI]). A
+# purely empirical S(z) would absorb the very events we hunt: any event class
+# common enough to make up the tail at its own size has p >= its own frequency
+# and can never pass BH (test_tailmodel). So: background = the pause
+# distribution's shape, measured where pauses dominate; calls = slower than
+# that shape extends. Observed vs extrapolated counts beyond Z_FIT_HI are
+# reported as the genome-wide excess.
+Z_FIT_HI = 8.0
+
+
 def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
     """Yield concatenated CG-free observation batches for one chromosome."""
     g = _G
+    norm = g.get("norm_ref")
     buf = {k: [] for k in ("ctx", "yi", "yp", "nb", "ninv", "half")}
     nbuf = 0
     it = S.iter_clean_obs(g["bam"], g["ref"], chrom, A=g["A"], frac=g["frac"],
@@ -91,6 +130,11 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
         cg = S.has_cg(o["ctx"])
         if cg.all():
             continue
+        if norm is not None:
+            o["y_ipd"] = o["y_ipd"] - _mol_offset(o["ctx"], o["y_ipd"], norm["ipd"],
+                                                  g["ipd"]["offsets"], g["A"], cg)
+            o["y_pw"] = o["y_pw"] - _mol_offset(o["ctx"], o["y_pw"], norm["pw"],
+                                                g["pw"]["offsets"], g["A"], cg)
         m = ~cg
         c = o["ctx"][m]; npos = c.shape[0]
         buf["ctx"].append(c); buf["yi"].append(o["y_ipd"][m]); buf["yp"].append(o["y_pw"][m])
@@ -108,6 +152,14 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
 
 def _alloc(phase):
     g = _G; out = {}
+    if phase == 3:
+        nc = 4 ** len(g["ipd"]["offsets"])
+        out["hist"] = np.zeros((NB, NH), np.int64)
+        for h in ("tr", "te"):
+            out[f"k{h}"] = np.zeros((nc, len(TAIL_T)), np.int32)
+            out[f"n{h}"] = np.zeros(nc, np.int32)
+        out["fast_k"] = np.zeros(len(TAIL_T), np.int64)
+        return out
     for ch in ("ipd", "pw"):
         nc = 4 ** len(g[ch]["offsets"])
         if phase == 1:
@@ -133,6 +185,23 @@ def _accumulate(phase, out, b):
         for ch, y in (("ipd", b["yi"]), ("pw", b["yp"])):
             k = keys(b["ctx"], g["A"], g[ch]["offsets"])
             _add_bincount(out, k, y, f"{ch}_", 4 ** len(g[ch]["offsets"]))
+        return
+    if phase == 3:
+        f = g["final"]
+        k = keys(b["ctx"], g["A"], g["ipd"]["offsets"])
+        z = (b["yi"] - f["mu"][k]) / np.sqrt(f["kappa"][k] * (f["a"] * b["ninv"] + f["b"]))
+        ok = np.isfinite(z)
+        z, k, nb, hh = z[ok], k[ok], b["nb"][ok], b["half"][ok]
+        j = np.clip(np.floor((z - Z_LO) / DZ).astype(np.int64), 0, NH - 1)
+        out["hist"] += np.bincount(nb * NH + j, minlength=NB * NH).reshape(NB, NH)
+        nc = out["ntr"].size
+        for h, sel in (("tr", hh), ("te", ~hh)):
+            out[f"n{h}"] += np.bincount(k[sel], minlength=nc).astype(np.int32)
+            for ti, t in enumerate(TAIL_T):
+                m = sel & (z >= t)
+                out[f"k{h}"][:, ti] += np.bincount(k[m], minlength=nc).astype(np.int32)
+        for ti, t in enumerate(TAIL_T):
+            out["fast_k"][ti] += int((z <= -t).sum())
         return
     out["ninv_s"] += np.bincount(b["nb"], weights=b["ninv"], minlength=NB)
     out["ninv_c"] += np.bincount(b["nb"], minlength=NB)
@@ -278,6 +347,103 @@ def apply_backoff(mc, ms, mq, offsets, drop_order, x_bin, a, b, min_count):
     return mu_out, ka_out, level, N_full
 
 
+def _survival(h):
+    """Survival P(Z >= edge_j) from a histogram row (length NH) -> length NH."""
+    c = np.cumsum(h[::-1])[::-1].astype(float)
+    return c / max(h.sum(), 1)
+
+
+def fit_tail(p3, mc, offsets, candidates, log=print, min_tail=50):
+    """The pause-tail model (module docstring, v2). Returns (arrays, meta)."""
+    hist = p3["hist"]
+    pooled = hist.sum(0)
+    S = _survival(pooled)
+    cnt = np.cumsum(pooled[::-1])[::-1]
+    # extrapolate beyond the last grid point with >= min_tail observations
+    jstar = int(np.flatnonzero(cnt >= min_tail).max())
+    jstar = min(jstar, int(round((Z_FIT_HI - Z_LO) / DZ)))
+    zs = Z_EDGES[:-1]
+    fit = (zs >= zs[jstar] - 3.0) & (np.arange(NH) <= jstar) & (cnt > 0)
+    lam = float(-np.polyfit(zs[fit], np.log(S[fit]), 1)[0]) if fit.sum() >= 5 else 1.0
+    lam = max(lam, 0.1)
+    j0 = int(round((TAIL_T0 - Z_LO) / DZ))
+    nb_tot = hist.sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        Sb0 = np.array([hist[b, j0:].sum() / nb_tot[b] if nb_tot[b] else np.nan for b in range(NB)])
+    f_b = np.where(np.isfinite(Sb0) & (nb_tot > 1e6), Sb0 / S[j0], 1.0)
+    # proportionality check across thresholds (pass bins)
+    j6 = int(round((6.0 - Z_LO) / DZ))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        f6 = np.array([hist[b, j6:].sum() / nb_tot[b] / S[j6] if nb_tot[b] > 1e6 else np.nan
+                       for b in range(NB)])
+    ti0 = TAIL_T.index(TAIL_T0)
+    # expected tail counts per cell: sum over pass bins N_cb * S_b(T0)
+    E_full = (mc * (S[j0] * f_b)[None, :]).sum(1).astype(float)
+    # mc is the WINSORIZED pass-2 count; rescale to the pass-3 (all-observation) total
+    n3 = (p3["ntr"].astype(np.int64) + p3["nte"]).astype(float)
+    E_full *= n3.sum() / max(float(mc.sum()), 1.0)
+    K_full = (p3["ktr"] + p3["kte"])[:, ti0].astype(float)
+    r0 = S[j0]
+    def eb(K, E):
+        m = E >= 1
+        if m.sum() < 10:
+            return np.ones_like(K), np.inf
+        w = E[m] / E[m].sum()
+        s2 = float(np.sum(w * ((K[m] / E[m] - 1) ** 2 - 1 / E[m])))
+        alpha = 1.0 / max(s2, 1e-4)
+        return (K + alpha) / (E + alpha), alpha
+    res = []
+    best = None
+    for win in candidates:
+        Ktr = marginalize(p3["ktr"][:, ti0].astype(np.int64), offsets, win).astype(float)
+        Ntr = marginalize(p3["ntr"].astype(np.int64), offsets, win).astype(float)
+        Kte = marginalize(p3["kte"][:, ti0].astype(np.int64), offsets, win).astype(float)
+        Nte = marginalize(p3["nte"].astype(np.int64), offsets, win).astype(float)
+        rate_tr = Ktr.sum() / max(Ntr.sum(), 1)
+        rho, alpha = eb(Ktr, Ntr * rate_tr)
+        mu = Nte * rate_tr * rho
+        mu0 = Nte * rate_tr
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ll = float(np.sum(np.where(mu > 0, Kte * np.log(mu) - mu, 0)))
+            ll0 = float(np.sum(np.where(mu0 > 0, Kte * np.log(mu0) - mu0, 0)))
+        r = dict(window=list(win), cells=int(4 ** len(win)), alpha=float(alpha),
+                 heldout_dll=ll - ll0, rho_q=np.percentile(rho[Ntr > 0], [1, 10, 50, 90, 99]).tolist()
+                 if (Ntr > 0).any() else [])
+        res.append(r)
+        log(f"[tail] window {win!s:28} cells {r['cells']:>9,}  alpha {alpha:9.2f}  held-out dLL {ll - ll0:14.1f}")
+        if best is None or r["heldout_dll"] > best["heldout_dll"]:
+            best = r
+    win = best["window"]
+    K = marginalize(K_full.astype(np.int64), offsets, win).astype(float)
+    E = marginalize(E_full, offsets, win)
+    rho, alpha = eb(K, E)
+    # proportionality across thresholds (contexts): rho at T=6 vs T=4
+    ti6 = TAIL_T.index(6.0); j6s = S[j6]
+    K6 = marginalize((p3["ktr"] + p3["kte"])[:, ti6].astype(np.int64), offsets, win).astype(float)
+    E6 = E / r0 * j6s
+    m = E6 >= 5
+    with np.errstate(invalid="ignore", divide="ignore"):
+        corr = float(np.corrcoef(np.log((K[m] + 1) / (E[m] + 1)), np.log((K6[m] + 1) / (E6[m] + 1)))[0, 1]) if m.sum() > 10 else float("nan")
+    nfast = p3["fast_k"]; ntot = float(pooled.sum())
+    excess = {}
+    for t in (Z_FIT_HI, 10.0, 12.0, 15.0, 20.0):
+        jt = int(round((t - Z_LO) / DZ))
+        if jt >= jstar:
+            ext = S[jstar] * np.exp(-lam * (t - zs[jstar]))
+            excess[str(t)] = dict(observed=int(cnt[jt]), extrapolated=float(ext * ntot))
+    meta = dict(window=win, alpha=float(alpha), T0=TAIL_T0, thresholds=TAIL_T,
+                survival_at={str(t): float(S[int(round((t - Z_LO) / DZ))]) for t in (2, 3, 4, 5, 6, 8, 10, 15, 20)},
+                fast_tail_at={str(t): float(nfast[i] / ntot) for i, t in enumerate(TAIL_T)},
+                z_star=float(zs[jstar]), extrap_lambda=lam, z_fit_hi=Z_FIT_HI,
+                observed_vs_extrapolated=excess,
+                pass_factor=f_b.tolist(), pass_factor_at6=f6.tolist(),
+                rho_quantiles=np.percentile(rho[E > 0], [1, 5, 50, 95, 99]).tolist(),
+                rho_T6_vs_T4_logcorr=corr, candidates=res, n_obs=int(ntot))
+    arrays = {"tail_S": S.astype(np.float64), "tail_rho": rho.astype(np.float32),
+              "tail_pass_factor": f_b.astype(np.float64)}
+    return arrays, meta
+
+
 def heldout_window_r2(tr: Tuple, te: Tuple, max_offsets, window, min_count=20) -> float:
     trc, trs, _ = (marginalize(x, max_offsets, window) for x in tr)
     tec, tes, teq = (marginalize(x, max_offsets, window) for x in te)
@@ -327,7 +493,14 @@ SPEC_V0 = {
 }
 
 
-SPECS = {"v0": SPEC_V0, "v1": SPEC_V1}
+SPEC_V2 = dict(json.loads(json.dumps(SPEC_V1)), normalize=True, tail={
+    # candidate context windows for the pause propensity rho (subsets of the
+    # IPD model window); [] = no context dependence
+    "candidates": [[], [0], [-1, 0], [-1, 0, 1], [-2, -1, 0, 1], [-3, -2, -1, 0, 1],
+                   [-4, -3, -2, -1, 0, 1], [-5, -4, -3, -2, -1, 0, 1, 2],
+                   [-6, -5, -4, -3, -2, -1, 0, 1, 2], list(range(-9, 3))]})
+
+SPECS = {"v0": SPEC_V0, "v1": SPEC_V1, "v2": SPEC_V2}
 DEFAULTS = SPEC_V1
 
 
@@ -351,27 +524,30 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
 
     log(f"pass 1/2 over {len(chroms)} chromosomes (context means for winsorizing)")
     p1, stats1 = _run_phase(1, g, groups, threads, tmpdir, log)
+    mu1 = {}
     for ch in ("ipd", "pw"):
         c, s, q = p1[f"{ch}_c"], p1[f"{ch}_s"], p1[f"{ch}_q"]
         with np.errstate(invalid="ignore", divide="ignore"):
             m = s / c; sd = np.sqrt(np.maximum(q / c - m ** 2, 0))
         thin = c < min_count
+        mu1[ch] = np.where(thin, np.nan, m)
         lo = np.where(thin, -np.inf, m - winsor_k * sd)
         hi = np.where(thin, np.inf, m + winsor_k * sd)
         g[ch] = dict(g[ch], w_lo=lo, w_hi=hi)
 
     del p1
-    log("pass 2/2 (winsorized accumulation)")
+    if spec.get("normalize"):
+        g["norm_ref"] = mu1
+        log(f"molecule-strand normalization ON: offset = median(y - mu1) per (read, strand), "
+            f">= {MIN_MOL_OBS} obs")
+    log("pass 2 (winsorized accumulation)")
     p2, stats2 = _run_phase(2, g, groups, threads, tmpdir, log)
-    try:
-        os.rmdir(tmpdir)
-    except OSError:
-        pass
 
     with np.errstate(invalid="ignore", divide="ignore"):
         x_bin = p2["ninv_s"] / p2["ninv_c"]
     x_bin = np.where(np.isfinite(x_bin), x_bin, 1.0 / np.maximum(PASS_EDGES[:-1], 1))
     model = {"A": A, "min_passes": min_passes, "min_count": min_count,
+             "normalize": bool(spec.get("normalize")), "min_mol_obs": MIN_MOL_OBS,
              "winsor_k": winsor_k, "pass_edges": PASS_EDGES.tolist(),
              "pass_bin_x": x_bin.tolist(), "pass_bin_n": p2["ninv_c"].tolist(),
              "stats_pass2": stats2}
@@ -406,6 +582,25 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
                      "window_heldout_r2": r2}
         arrays.update({f"{ch}_mu": mu.astype(np.float32), f"{ch}_kappa": ka.astype(np.float32),
                        f"{ch}_level": lev.astype(np.int8), f"{ch}_count": cnt})
+        if spec.get("normalize"):
+            arrays[f"{ch}_mu1"] = mu1[ch].astype(np.float32)
+        if ch == "ipd":
+            final = dict(mu=mu, kappa=ka, a=a, b=b); mc_ipd = mc
+    if spec.get("tail"):
+        g["final"] = final
+        log("pass 3 (pause-tail model: survival of final z, per-context counts)")
+        p3, _ = _run_phase(3, g, groups, threads, tmpdir, log)
+        ta, tm = fit_tail(p3, mc_ipd, spec["ipd"]["offsets"], spec["tail"]["candidates"], log=log)
+        arrays.update(ta); model["tail"] = tm
+        log(f"[tail] chosen window {tm['window']}  survival {tm['survival_at']}")
+        log(f"[tail] fast side {tm['fast_tail_at']}  pass factor {np.round(tm['pass_factor'], 3).tolist()}")
+        log(f"[tail] pass factor at z>=6 {np.round(tm['pass_factor_at6'], 3).tolist()}  "
+            f"rho q1/5/50/95/99 {np.round(tm['rho_quantiles'], 3).tolist()}  "
+            f"rho(T6) vs rho(T4) log-corr {tm['rho_T6_vs_T4_logcorr']:.3f}")
+    try:
+        os.rmdir(tmpdir)
+    except OSError:
+        pass
     return {"model": model, "arrays": arrays}
 
 
@@ -445,7 +640,15 @@ class ExpectedModel:
                                b=m["pass_law"]["b"], mu=z[f"{ch}_mu"],
                                kappa=z[f"{ch}_kappa"], level=z[f"{ch}_level"],
                                has_cg=(z[f"{ch}_has_cg"] if f"{ch}_has_cg" in z.files
-                                       else cell_has_cg(m["offsets"])))
+                                       else cell_has_cg(m["offsets"])),
+                               mu1=(z[f"{ch}_mu1"] if f"{ch}_mu1" in z.files else None))
+        self.normalize = bool(self.meta.get("normalize"))
+        self.min_mol_obs = int(self.meta.get("min_mol_obs", MIN_MOL_OBS))
+        self.tail = None
+        if "tail" in self.meta:
+            t = self.meta["tail"]
+            self.tail = dict(meta=t, S=z["tail_S"], rho=z["tail_rho"],
+                             f=z["tail_pass_factor"], window=t["window"])
 
     def cells(self, ctx: np.ndarray, channel: str = "ipd", A: Optional[int] = None):
         """Cell index of each observation's context for `channel`."""
@@ -459,3 +662,29 @@ class ExpectedModel:
         k = keys(ctx, A, c["offsets"])
         var = c["kappa"][k] * (c["a"] / np.asarray(n, float) + c["b"])
         return c["mu"][k], var
+
+    def molecule_offset(self, ctx: np.ndarray, y: np.ndarray, channel: str = "ipd") -> float:
+        """The (read, strand) offset training applied: median(y - mu1) over CG-free
+        observations in populated pass-1 cells. 0 for models without normalization."""
+        c = self.ch[channel]
+        if not self.normalize or c["mu1"] is None:
+            return 0.0
+        return _mol_offset(ctx, y, c["mu1"], c["offsets"], self.A, S.has_cg(ctx))
+
+    def slow_p(self, ctx: np.ndarray, z: np.ndarray, n: np.ndarray) -> np.ndarray:
+        """P(Z >= z | context, passes) under the pause-tail model:
+        S(z) * f_b * rho_c, capped at 1. S is a step function on the DZ grid
+        (conservative), extrapolated exponentially beyond z_star."""
+        t = self.tail
+        if t is None:
+            raise ValueError("model has no pause-tail model (train with spec v2)")
+        z = np.asarray(z, float)
+        j = np.clip(np.floor((z - Z_LO) / DZ).astype(np.int64), 0, NH - 1)
+        Sz = t["S"][j]
+        zst, lam = t["meta"]["z_star"], t["meta"]["extrap_lambda"]
+        jst = int(round((zst - Z_LO) / DZ))
+        far = z > zst
+        Sz = np.where(far, t["S"][jst] * np.exp(-lam * (z - zst)), Sz)
+        nb = np.clip(np.searchsorted(PASS_EDGES, np.asarray(n), side="right") - 1, 0, NB - 1)
+        rho = t["rho"][keys(ctx, self.A, t["window"])]
+        return np.minimum(Sz * t["f"][nb] * rho, 1.0)

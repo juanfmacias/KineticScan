@@ -51,6 +51,9 @@ def site_stats(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: in
         n = np.full(o["pos"].size, o["n"], float)
         mu, var = model.expected(o["ctx"], n, "ipd")
         mup, varp = model.expected(o["ctx"], n, "pw")
+        # v2 models: remove the (read, strand) speed offset exactly as training did
+        mu = mu + model.molecule_offset(o["ctx"], o["y_ipd"], "ipd")
+        mup = mup + model.molecule_offset(o["ctx"], o["y_pw"], "pw")
         keys_l.append(o["pos"] * 2 + (1 if o["strand"] > 0 else 0))
         cell_l.append(model.cells(o["ctx"], "ipd"))
         r_l.append(o["y_ipd"] - mu); w_l.append(1.0 / var)

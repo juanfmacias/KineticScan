@@ -44,7 +44,7 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
                  stats: Optional[Dict] = None) -> Dict[str, np.ndarray]:
     """Every clean observation in [start, end) with its context z."""
     cols = {k: [] for k in ("mol", "pos", "strand", "n", "qpos", "z_ipd", "z_pw",
-                            "resid", "censored", "cg")}
+                            "resid", "censored", "cg", "p_slow", "pi0", "offset")}
     names = []
     name_idx: Dict[str, int] = {}
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=min_passes,
@@ -54,7 +54,10 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         n = np.full(k, o["n"], float)
         mu, var = model.expected(o["ctx"], n, "ipd")
         mup, varp = model.expected(o["ctx"], n, "pw")
-        r = o["y_ipd"] - mu
+        unc = ~o["censored"]                 # training saw no capped values
+        off = model.molecule_offset(o["ctx"][unc], o["y_ipd"][unc], "ipd")
+        offp = model.molecule_offset(o["ctx"][unc], o["y_pw"][unc], "pw")
+        r = o["y_ipd"] - off - mu
         mi = name_idx.setdefault(o["qname"], len(name_idx))
         if mi == len(names):
             names.append(o["qname"])
@@ -62,23 +65,36 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         cols["pos"].append(o["pos"]); cols["strand"].append(np.full(k, o["strand"], np.int8))
         cols["n"].append(np.full(k, o["n"], np.int16)); cols["qpos"].append(o["qpos"])
         cols["z_ipd"].append(r / np.sqrt(var)); cols["resid"].append(r)
-        cols["z_pw"].append((o["y_pw"] - mup) / np.sqrt(varp))
+        cols["z_pw"].append((o["y_pw"] - offp - mup) / np.sqrt(varp))
+        cols["offset"].append(np.full(k, off, np.float32))
+        if model.tail is not None:
+            cols["p_slow"].append(model.slow_p(o["ctx"], r / np.sqrt(var), n))
+            cols["pi0"].append(model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n))
         cols["censored"].append(o["censored"])
         cols["cg"].append(model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")])
     if not names:
         return {}
-    out = {k: np.concatenate(v) for k, v in cols.items()}
+    out = {k: np.concatenate(v) for k, v in cols.items() if v}
     out["names"] = np.array(names, dtype=object)
     return out
 
 
 def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
-    """Empirical null, p, BH q; then the event typing columns for hits."""
+    """p, BH q; then the event typing columns for hits.
+
+    With a pause-tail model (sitemodel v2): p = P(Z >= z | context, passes),
+    ONE-SIDED (slow), background = that context's own pause rate. Without one
+    (v1): the symmetric scaled-t empirical null, two-sided (v0 behaviour)."""
     z = ob["z_ipd"]
     body = (~ob["cg"]) & (~ob["censored"]) & np.isfinite(z)
     null = EmpiricalNull.fit(z[body])
     test = (~ob["cg"]) & np.isfinite(z)
-    p = np.full(z.size, np.nan); p[test] = null.two_sided_p(z[test])
+    p = np.full(z.size, np.nan)
+    tail_model = "p_slow" in ob
+    if tail_model:
+        p[test] = ob["p_slow"][test]
+    else:
+        p[test] = null.two_sided_p(z[test])
     q = benjamini_hochberg(p)
     hit = np.isfinite(q) & (q <= fdr)
 
@@ -98,6 +114,21 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
     site_hits = np.bincount(inv, weights=hit.astype(float)).astype(int)
     res = dict(ob, p=p, q=q, hit=hit, other_strand_z=other_strand_z,
                site_depth=site_depth[inv], site_hits=site_hits[inv])
+    sites = None
+    if tail_model:
+        # site-level pause excess: molecules beyond T0 at a (pos, strand) vs the
+        # number the context's pause rate predicts (Poisson upper tail).
+        from scipy.stats import poisson
+        exc = test & (z >= M.TAIL_T0)
+        K = np.bincount(inv, weights=exc.astype(float))
+        E = np.bincount(inv, weights=np.where(test, ob["pi0"], 0.0))
+        ntest = np.bincount(inv, weights=test.astype(float))
+        ok = ntest > 0
+        sp = np.full(site.size, np.nan)
+        sp[ok] = poisson.sf(K[ok] - 1, E[ok])
+        sq = benjamini_hochberg(sp)
+        sites = dict(pos=site // 2, read_strand=np.where(site % 2 == 1, 1, -1).astype(np.int8),
+                     depth=ntest.astype(int), n_paused=K.astype(int), expected=E, p=sp, q=sq)
     slow, fast = hit & (z > 0), hit & (z < 0)
     t = null.center + null.scale * 4.0
     info = dict(null_center=null.center, null_scale=null.scale, null_df=null.df,
@@ -110,8 +141,13 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
                 # estimates the false slow tail at the same |z|
                 tail_slow_gt4=int((test & (z > t)).sum()),
                 tail_fast_lt4=int((test & (z < 2 * null.center - t)).sum()),
-                fdr=fdr)
-    return {"obs": res, "info": info}
+                fdr=fdr, p_kind="pause-tail one-sided" if tail_model else "scaled-t two-sided")
+    if sites is not None:
+        sh = np.isfinite(sites["q"]) & (sites["q"] <= fdr)
+        info.update(site_tests=int(np.isfinite(sites["p"]).sum()), site_hits=int(sh.sum()),
+                    site_paused_total=int(sites["n_paused"].sum()),
+                    site_expected_total=float(np.nansum(sites["expected"])))
+    return {"obs": res, "info": info, "sites": sites}
 
 
 def score_region(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: int,

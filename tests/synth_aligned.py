@@ -20,7 +20,8 @@ from kineticscan import codec
 def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                      ref_len=40_000, n_reads=500, read_len=4000, outlier_frac=0.0,
                      outlier_delta=3.0, implants=(), pass_range=(3, 26), site_effect_sd=0.0, seed=11,
-                     mol_implant_rate=0.0, mol_implant_delta=2.0, truth_out=None):
+                     mol_implant_rate=0.0, mol_implant_delta=2.0, truth_out=None,
+                     mol_offset_sd=0.0, pause_rate=None, pause_mean=0.6, site_pause=()):
     """mu_ipd(ctx) / kappa_ipd(ctx) / mu_pw(ctx): functions of read-oriented
     context rows (N, 2A+1), centre at A. implants: iterable of
     (refpos, strand(+1/-1), delta). site_effect_sd: a fixed N(0, sd^2) offset
@@ -28,6 +29,11 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
     context expectation cannot explain. mol_implant_rate: per (molecule, strand,
     base) probability of a SPORADIC shift of mol_implant_delta in that molecule
     only; each one is appended to `truth_out` as (read_name, strand, refpos).
+    mol_offset_sd: each (molecule, strand) gets its own N(0, sd^2) log-IPD
+    offset (its kinetic speed). pause_rate(ctx) -> per-observation probability
+    of a sporadic PAUSE, adding Exp(pause_mean) to log IPD (the real right-
+    skewed tail); site_pause: (refpos, strand, prob) overrides that probability
+    at chosen sites (a site with excess pausing across molecules).
     Returns (bam, fasta, ref_codes)."""
     rng = np.random.default_rng(seed)
     rc = rng.integers(0, 4, ref_len).astype(np.uint8)
@@ -40,6 +46,7 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
     hdr = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chrT", "LN": ref_len}]}
     eff = {+1: rng.normal(0, site_effect_sd, ref_len) if site_effect_sd else np.zeros(ref_len),
            -1: rng.normal(0, site_effect_sd, ref_len) if site_effect_sd else np.zeros(ref_len)}
+    spz = {(int(r), int(st)): float(pr) for r, st, pr in site_pause}
     imp = {}
     for r, s, dl in implants:
         imp[(int(r), int(s))] = float(dl)
@@ -69,6 +76,15 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                     rr = r[ok]
                     for j in np.flatnonzero([(int(x), strand) in imp for x in rr]):
                         y[j] += imp[(int(rr[j]), strand)]
+                if mol_offset_sd:
+                    y += rng.normal(0, mol_offset_sd)
+                if pause_rate is not None:
+                    pr = np.asarray(pause_rate(w), float) * np.ones(y.size)
+                    if spz:
+                        rr = r[ok]
+                        for j in np.flatnonzero([(int(x), strand) in spz for x in rr]):
+                            pr[j] = spz[(int(rr[j]), strand)]
+                    y += (rng.random(y.size) < pr) * rng.exponential(pause_mean, y.size)
                 if mol_implant_rate:
                     hitm = rng.random(y.size) < mol_implant_rate
                     y[hitm] += mol_implant_delta
