@@ -8,7 +8,7 @@ Usage: validate_molpause.py --bam --ref --model PREFIX --regions ... --outdir DI
 import argparse, json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from kineticscan import sitectx as S, sitemodel as M, molscore as MS  # noqa: E402
+from kineticscan import sitectx as S, sitemodel as M, molscore as MS, molpause as MP  # noqa: E402
 import pysam
 
 
@@ -52,8 +52,8 @@ def main():
         fh.write("region\tcorrection\tgroup\tx\tfrac\n")
         for r in rows:
             fh.write("\t".join(str(v) for v in r) + "\n")
-    S.write_json(dict(summary=summ, molpause=m_on.molpause, provenance=S.provenance(
-        a.bam, dict(model=a.model, regions=a.regions))), os.path.join(a.outdir, "provenance.json"))
+    S.write_json(MP.json_safe(dict(summary=summ, molpause=m_on.molpause, provenance=S.provenance(
+        a.bam, dict(model=a.model, regions=a.regions)))), os.path.join(a.outdir, "provenance.json"))
 
 
 if __name__ == "__main__":

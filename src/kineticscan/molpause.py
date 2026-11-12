@@ -190,6 +190,17 @@ def collect_groups(bam, ref, model, chrom, start, end, rcodes):
     return out
 
 
+def json_safe(obj):
+    """NaN/inf -> None so the file is valid JSON (R jsonlite rejects NaN)."""
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj
+
+
 def load(prefix: str):
     try:
         with open(prefix + ".molpause.json") as fh:

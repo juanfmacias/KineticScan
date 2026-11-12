@@ -28,7 +28,7 @@ def main():
     meta = MP.fit(groups)
     meta["provenance"] = S.provenance(a.bam, dict(model=a.model, regions=a.regions))
     with open(a.model + ".molpause.json", "w") as fh:
-        json.dump(meta, fh, indent=1, default=float)
+        json.dump(MP.json_safe(meta), fh, indent=1, default=float)
     print(json.dumps({k: v for k, v in meta.items() if k != "provenance"}, default=float))
 
 
