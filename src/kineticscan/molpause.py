@@ -9,12 +9,22 @@ Moderate pauses are a property of the molecule; large events are not. So:
     p_m(z) = p(z) * theta_m ** beta(z)
 
 theta_m: the molecule-strand's ratio of observed to expected pause-band counts
-(BAND = [4, 8) SD), gamma-Poisson shrunk with a pooled prior alpha. To keep an
-observation out of its own correction, theta is estimated from the OPPOSITE
-parity of reference positions (even-position observations use theta from odd
-positions, and vice versa), exactly as the calibration was validated.
+(BAND = [4, 8) SD), shrunk toward 1. To keep an observation out of its own
+correction, each molecule-strand is split into two HALVES of alternating
+HALF_BLOCK-bp reference blocks, and an observation's theta comes from the OTHER
+half. Blocks, not alternating bases: pauses come in runs of 1-3 bases, and a run
+straddling both halves would make them dependent (base parity was tried first:
+held-out, the quiet third came out 1.26-1.45x over-corrected).
 
-beta(t) and alpha are fitted once per model (fit) and stored next to it as
+Shrinkage accounts for that clustering: within a molecule, band counts are
+over-dispersed by a factor phi relative to Poisson (a run counts several
+bases), so the estimate uses effective counts K/phi, E/phi:
+    theta = (K/phi + alpha) / (E/phi + alpha)
+Var(theta) = 1/alpha comes from the COVARIANCE of the two halves' ratios across
+molecule-strands (independent noise, shared theta); phi from the halves'
+variance beyond that.
+
+beta(t), alpha and phi are fitted once per model (fit) and stored next to it as
 <model>.molpause.json; ExpectedModel loads it when present.
 """
 from __future__ import annotations
@@ -37,30 +47,45 @@ def in_band(z):
     return (z >= BAND[0]) & (z < BAND[1])
 
 
-def eb_alpha(K: np.ndarray, E: np.ndarray) -> float:
-    ok = E > 0
-    s2 = np.sum((K[ok] - E[ok]) ** 2 - K[ok]) / np.sum(E[ok] ** 2)
-    return float(1.0 / max(s2, 1e-4))
+HALF_BLOCK = 200
 
 
-def theta_by_parity(pos: np.ndarray, z: np.ndarray, e_band: np.ndarray, alpha: float):
-    """(theta estimated on even positions, theta estimated on odd positions) for ONE
-    molecule-strand. An empty parity gives the prior mean, 1."""
-    even = pos % 2 == 0
-    b = in_band(z)
-    est = [(b[m].sum() + alpha) / (e_band[m].sum() + alpha) for m in (even, ~even)]
-    return float(est[0]), float(est[1])
+def half_of(pos: np.ndarray) -> np.ndarray:
+    """0/1 half of each reference position (alternating HALF_BLOCK-bp blocks)."""
+    return (np.asarray(pos) // HALF_BLOCK) % 2
 
 
-def apply_cross(pos_all: np.ndarray, th_even: float, th_odd: float) -> np.ndarray:
-    """theta for each observation from the OPPOSITE parity: even positions get the
-    odd-position estimate and vice versa."""
-    return np.where(pos_all % 2 == 0, th_odd, th_even)
+def half_counts(pos, z, e_band):
+    h = half_of(pos); b = in_band(z)
+    return [(float(b[h == i].sum()), float(e_band[h == i].sum())) for i in (0, 1)]
 
 
-def parity_theta(pos: np.ndarray, z: np.ndarray, e_band: np.ndarray, alpha: float) -> np.ndarray:
-    """theta per observation of ONE molecule-strand, from the opposite parity."""
-    return apply_cross(pos, *theta_by_parity(pos, z, e_band, alpha))
+def theta_by_half(pos: np.ndarray, z: np.ndarray, e_band: np.ndarray, alpha: float, phi: float):
+    """(theta estimated on half 0, theta estimated on half 1) for ONE molecule-strand.
+    An empty half gives the prior mean, 1."""
+    return tuple((K / phi + alpha) / (E / phi + alpha) for K, E in half_counts(pos, z, e_band))
+
+
+def apply_cross(pos_all: np.ndarray, th0: float, th1: float) -> np.ndarray:
+    """theta for each observation from the OTHER half."""
+    return np.where(half_of(pos_all) == 0, th1, th0)
+
+
+def cross_theta(pos, z, e_band, alpha, phi):
+    return apply_cross(pos, *theta_by_half(pos, z, e_band, alpha, phi))
+
+
+def prior_from_halves(KA, EA, KB, EB):
+    """alpha (= 1/Var theta) from the cross-half covariance of ratios, and the
+    within-molecule over-dispersion phi."""
+    ok = (EA > 0) & (EB > 0)
+    m = (KA.sum() + KB.sum()) / (EA.sum() + EB.sum())
+    rA, rB = KA[ok] / EA[ok] - m, KB[ok] / EB[ok] - m
+    w = EA[ok] * EB[ok] / (EA[ok] + EB[ok])
+    var_t = max(float(np.sum(w * rA * rB) / np.sum(w)), 1e-4)
+    K = np.concatenate([KA, KB]); E = np.concatenate([EA, EB])
+    phi = float(np.sum((K - m * E) ** 2 - E ** 2 * var_t) / np.sum(m * E))
+    return 1.0 / var_t, max(phi, 1.0), float(m)
 
 
 def beta(z: np.ndarray, meta: Dict) -> np.ndarray:
@@ -75,12 +100,12 @@ def factor(theta: np.ndarray, z: np.ndarray, meta: Dict) -> np.ndarray:
 def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     """groups: one dict per molecule-strand with CG-free arrays pos, z, e_band.
     alpha from all positions; beta(t) from cross-parity theta deciles."""
-    K = np.array([in_band(g["z"]).sum() for g in groups], float)
-    E = np.array([g["e_band"].sum() for g in groups])
-    alpha = eb_alpha(K, E)
+    hc = np.array([sum(half_counts(g["pos"], g["z"], g["e_band"]), ()) for g in groups])  # KA EA KB EB
+    alpha, phi, mean_ratio = prior_from_halves(hc[:, 0], hc[:, 1], hc[:, 2], hc[:, 3])
+    K, E = hc[:, 0] + hc[:, 2], hc[:, 1] + hc[:, 3]
     zs, ths = [], []
     for g in groups:
-        zs.append(g["z"]); ths.append(parity_theta(g["pos"], g["z"], g["e_band"], alpha))
+        zs.append(g["z"]); ths.append(cross_theta(g["pos"], g["z"], g["e_band"], alpha, phi))
     zs, ths = np.concatenate(zs), np.concatenate(ths)
     qs = np.quantile(ths, np.linspace(0, 1, 11))
     dg = np.clip(np.searchsorted(qs, ths, side="right") - 1, 0, 9)
@@ -103,10 +128,11 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     i0 = int(np.searchsorted(T_GRID, BAND[0]))
     b[i0:] = np.minimum.accumulate(np.clip(b[i0:], 0, None))
     b = np.clip(b, 0, 1.0)
-    meta = dict(band=list(BAND), alpha=alpha, t=T_GRID.tolist(), beta=b.tolist(), beta_raw=raw.tolist(),
+    meta = dict(band=list(BAND), alpha=alpha, phi=phi, half_block=HALF_BLOCK, mean_ratio=mean_ratio,
+                t=T_GRID.tolist(), beta=b.tolist(), beta_raw=raw.tolist(),
                 k_total=ktot, n_molecule_strands=len(groups), n_obs=int(zs.size),
                 theta_quantiles=np.quantile(K / np.maximum(E, 1e-9), [.05, .25, .5, .75, .95]).tolist())
-    log(f"[molpause] alpha {alpha:.3f}  beta {np.round(b, 3).tolist()}")
+    log(f"[molpause] alpha {alpha:.3f} phi {phi:.3f} mean ratio {mean_ratio:.3f}  beta {np.round(b, 3).tolist()}")
     return meta
 
 

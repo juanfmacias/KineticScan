@@ -1,5 +1,6 @@
 """molpause: per-molecule pause propensity. Synthetic molecules whose pause rates
-differ log-normally (sd 0.8, ~14-fold 5th-95th as on real Revio data). Without the
+differ log-normally (sd 0.8, ~14-fold 5th-95th as on real Revio data) and
+cluster in runs (extension prob 0.4). Without the
 correction, pause-prone molecules give too many small p and quiet ones too few;
 with it, p is calibrated WITHIN thirds of propensity. Pause sizes here do not
 depend on the molecule, so beta should be ~1 through the pause-dominated tail."""
@@ -26,7 +27,7 @@ def het(tmp_path_factory):
     bam, fa, rc = make_aligned_bam(tmp, A=A, mu_ipd=mu_ipd, kappa_ipd=kappa, a=0.4, b=0.02,
                                    mu_pw=mu_pw, n_reads=800, seed=81, mol_offset_sd=OFF_SD,
                                    pause_rate=lambda w: 2.5 * pause(w), pause_mean=0.6,
-                                   mol_pause_sd=0.8)
+                                   mol_pause_sd=0.8, pause_cluster=0.4)
     res = M.train(bam, fa, ["chrT"], A=A, min_passes=3, threads=1, block=2_000,
                   spec=SPEC2, log=lambda *_: None)
     prefix = str(tmp / "model"); M.save(res, prefix, {"test": True})
@@ -67,10 +68,17 @@ def test_corrected_is_calibrated_within_molecules(het):
         assert all(0.6 < v < 1.5 for v in r), (x, r)
 
 
-def test_correction_uses_opposite_parity(het):
+def test_correction_uses_other_half(het):
     o = het["out"]["after"]["obs"]
     key = o["mol"].astype(np.int64) * 2 + (o["strand"] > 0)
-    k0 = key[0]; sel = key == k0
-    ev, od = o["theta"][sel & (o["pos"] % 2 == 0)], o["theta"][sel & (o["pos"] % 2 == 1)]
-    # one value per parity within a molecule-strand (estimated from the other parity)
-    assert np.unique(ev).size == 1 and np.unique(od).size == 1
+    sel = key == key[0]
+    h = MP.half_of(o["pos"])
+    # one value per half within a molecule-strand (each estimated from the other half)
+    assert np.unique(o["theta"][sel & (h == 0)]).size == 1
+    assert np.unique(o["theta"][sel & (h == 1)]).size == 1
+
+
+def test_prior_accounts_for_clustering(het):
+    # pauses extend with prob 0.4 (mean run 1.67 bases): band counts within a
+    # molecule are over-dispersed, phi > 1, and the prior must not absorb that
+    assert het["meta"]["phi"] > 1.15, het["meta"]["phi"]

@@ -75,12 +75,13 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
             p0 = model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n)
             th = np.ones(k)
             if model.molpause is not None:
-                # this molecule-strand's pause propensity, from the opposite position
-                # parity, on CG-free uncensored observations (molpause.py)
+                # this molecule-strand's pause propensity, from the OTHER half of its
+                # 200-bp blocks, on CG-free uncensored observations (molpause.py)
                 use = (~cg) & unc & np.isfinite(zz)
                 eb = MP.band_expect(model, o["ctx"][use], n[use])
-                th = MP.apply_cross(o["pos"], *MP.theta_by_parity(o["pos"][use], zz[use], eb,
-                                                                  model.molpause["alpha"]))
+                th = MP.apply_cross(o["pos"], *MP.theta_by_half(o["pos"][use], zz[use], eb,
+                                                                model.molpause["alpha"],
+                                                                model.molpause["phi"]))
                 ps = np.minimum(ps * MP.factor(th, zz, model.molpause), 1.0)
                 p0 = np.minimum(p0 * MP.factor(th, np.full(k, M.TAIL_T0), model.molpause), 1.0)
             cols["p_slow"].append(ps); cols["pi0"].append(p0); cols["theta"].append(th)
