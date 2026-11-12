@@ -109,6 +109,32 @@ def main():
                      f"{int(o['censored'][i])}\t{int(o['cg'][i])}\t{o['p'][i]:.3g}\t{o['q'][i]:.3g}\t{int(hit[i])}\t"
                      f"{o['other_strand_z'][i]:.3f}\t{int(o['site_depth'][i])}\t{int(o['site_hits'][i])}\n")
     info["n_written"] = int(keep.sum())
+
+    # site pause excess (v2 models): molecules beyond T0 at a (pos, read strand) vs
+    # the number the contexts' pause rates predict. Written for p <= 1e-3.
+    st = res.get("sites")
+    if st is not None:
+        sp = np.nan_to_num(st["p"], nan=1.0)
+        sk = np.flatnonzero(sp <= 1e-3)
+        sk = sk[np.argsort(sp[sk])]
+        spath = a.out + ".sitepause.tsv.gz"
+        with gzip.open(spath, "wt") as fh:
+            fh.write(f"## kineticscan site pause excess region={a.region} model={a.model} T0={M.TAIL_T0}\n")
+            fh.write(f"## provenance={json.dumps(prov, default=str)}\n")
+            fh.write("## n_paused: CG-free molecules with z_ipd >= T0; expected: sum of context pause rates; Poisson upper tail, BH over sites\n")
+            fh.write("#chrom\tpos\tread_strand\tdepth\tn_paused\texpected\tp\tq\n")
+            for i in sk:
+                fh.write(f"{chrom}\t{int(st['pos'][i])}\t{'+' if st['read_strand'][i] > 0 else '-'}\t"
+                         f"{int(st['depth'][i])}\t{int(st['n_paused'][i])}\t{st['expected'][i]:.4g}\t"
+                         f"{st['p'][i]:.3g}\t{st['q'][i]:.3g}\n")
+        ok = np.isfinite(st["p"])
+        info["site_pause"] = dict(
+            written=int(sk.size), tests=int(ok.sum()),
+            p_le_1e3=int((sp <= 1e-3).sum()), p_le_1e5=int((sp <= 1e-5).sum()),
+            # calibration: under the null, fraction p <= x is <= x (discrete Poisson: conservative)
+            frac_p_le_01=float(np.mean(sp[ok] <= 0.01)) if ok.any() else None,
+            depth_q50=float(np.median(st["depth"][ok])) if ok.any() else None,
+            paused_obs=int(st["n_paused"].sum()), paused_expected=float(np.nansum(st["expected"])))
     S.write_json(dict(info=info, provenance=prov), a.out + ".json")
     print(json.dumps(info, indent=1, default=str))
 
