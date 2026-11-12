@@ -88,7 +88,9 @@ def _clean_centres(good: np.ndarray, d: np.ndarray, A: int) -> np.ndarray:
 def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                    start: int = 0, end: Optional[int] = None, A: int = 12,
                    frac: float = 1.0, min_passes: int = 3, seed: int = 0,
-                   stats: Optional[Dict[str, int]] = None):
+                   stats: Optional[Dict[str, int]] = None,
+                   start_in_region: bool = True,
+                   rcodes: Optional[np.ndarray] = None):
     """Yield clean observations from primary reads in chrom:[start,end), one
     dict per (read, strand) with any kept positions:
       ctx (N, 2A+1) uint8 read-oriented context, y_ipd / y_pw float32
@@ -103,16 +105,21 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
     for k in ("reads_seen", "reads_used", "no_kinetics", "one_strand_empty",
               "positions_clean"):
         stats.setdefault(k, 0)
-    with pysam.FastaFile(ref_fasta) as fa:
-        clen = fa.get_reference_length(chrom)
-        end = clen if end is None else min(end, clen)
-        rcodes = encode_seq(fa.fetch(chrom, 0, clen))
+    if rcodes is None:                       # callers scoring many windows pass it once
+        with pysam.FastaFile(ref_fasta) as fa:
+            rcodes = encode_seq(fa.fetch(chrom, 0, fa.get_reference_length(chrom)))
+    clen = rcodes.size
+    end = clen if end is None else min(end, clen)
     offs = np.arange(-A, A + 1)
     with pysam.AlignmentFile(bam_path, "rb") as bam:
         for rec in bam.fetch(chrom, start, end):
             if rec.is_secondary or rec.is_supplementary or rec.is_unmapped:
                 continue
-            if rec.reference_start < start:   # count each read in one region only
+            # Training: count each read in one region only. Scoring
+            # (start_in_region=False): every read overlapping the region counts,
+            # since positions are clipped to [start, end) below, and a site needs
+            # ALL its molecules, including reads that start upstream of the window.
+            if start_in_region and rec.reference_start < start:
                 continue
             stats["reads_seen"] += 1
             if not all(rec.has_tag(t) for t in ("fi", "ri", "fp", "rp", "fn", "rn")):
