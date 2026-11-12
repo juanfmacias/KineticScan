@@ -627,7 +627,7 @@ def save(result: Dict, prefix: str, provenance: Dict) -> None:
 class ExpectedModel:
     """Load a trained model; give expected mean and variance for observations."""
 
-    def __init__(self, prefix: str):
+    def __init__(self, prefix: str, molpause: bool = True):
         with open(prefix + ".json") as fh:
             self.meta = json.load(fh)
         z = np.load(prefix + ".npz")
@@ -649,6 +649,12 @@ class ExpectedModel:
             t = self.meta["tail"]
             self.tail = dict(meta=t, S=z["tail_S"], rho=z["tail_rho"],
                              f=z["tail_pass_factor"], window=t["window"])
+        # per-molecule pause propensity (molpause.py), fitted after training and
+        # stored beside the model; absent -> p is the population pause tail only
+        self.molpause = None
+        if molpause and self.tail is not None and os.path.exists(prefix + ".molpause.json"):
+            with open(prefix + ".molpause.json") as fh:
+                self.molpause = json.load(fh)
 
     def cells(self, ctx: np.ndarray, channel: str = "ipd", A: Optional[int] = None):
         """Cell index of each observation's context for `channel`."""

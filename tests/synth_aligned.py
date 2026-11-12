@@ -23,7 +23,7 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                      mol_implant_rate=0.0, mol_implant_delta=2.0, truth_out=None,
                      mol_offset_sd=0.0, pause_rate=None, pause_mean=0.6, site_pause=(),
                      pause_cluster=0.0, seg_prob=0.0, seg_len=(15, 25), seg_delta_ipd=1.0,
-                     seg_delta_pw=0.0, seg_truth=None):
+                     seg_delta_pw=0.0, seg_truth=None, mol_pause_sd=0.0):
     """mu_ipd(ctx) / kappa_ipd(ctx) / mu_pw(ctx): functions of read-oriented
     context rows (N, 2A+1), centre at A. implants: iterable of
     (refpos, strand(+1/-1), delta). site_effect_sd: a fixed N(0, sd^2) offset
@@ -42,6 +42,8 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
     seg_len (lo, hi) consecutive reference bases, shifting log IPD by
     seg_delta_ipd and log PW by seg_delta_pw; truth appended to `seg_truth` as
     (read_name, strand, ref_start, ref_end_inclusive).
+    mol_pause_sd: each (molecule, strand) multiplies its pause rate by
+    exp(N(0, sd^2)) (real molecules differ ~14-fold in pause propensity).
     Returns (bam, fasta, ref_codes)."""
     rng = np.random.default_rng(seed)
     rc = rng.integers(0, 4, ref_len).astype(np.uint8)
@@ -88,6 +90,8 @@ def make_aligned_bam(tmp, *, A, mu_ipd, kappa_ipd, a, b, mu_pw, pw_sd=0.2,
                     y += rng.normal(0, mol_offset_sd)
                 if pause_rate is not None:
                     pr = np.asarray(pause_rate(w), float) * np.ones(y.size)
+                    if mol_pause_sd:
+                        pr = np.minimum(pr * np.exp(rng.normal(0, mol_pause_sd)), 1.0)
                     if spz:
                         rr = r[ok]
                         for j in np.flatnonzero([(int(x), strand) in spz for x in rr]):

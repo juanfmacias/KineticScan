@@ -36,6 +36,7 @@ import pysam
 
 from . import sitectx as S
 from . import sitemodel as M
+from . import molpause as MP
 from .score import EmpiricalNull, benjamini_hochberg
 
 
@@ -44,7 +45,7 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
                  stats: Optional[Dict] = None) -> Dict[str, np.ndarray]:
     """Every clean observation in [start, end) with its context z."""
     cols = {k: [] for k in ("mol", "pos", "strand", "n", "qpos", "z_ipd", "z_pw",
-                            "resid", "censored", "cg", "p_slow", "pi0", "offset")}
+                            "resid", "censored", "cg", "p_slow", "pi0", "offset", "theta")}
     names = []
     name_idx: Dict[str, int] = {}
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=min_passes,
@@ -67,11 +68,24 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         cols["z_ipd"].append(r / np.sqrt(var)); cols["resid"].append(r)
         cols["z_pw"].append((o["y_pw"] - offp - mup) / np.sqrt(varp))
         cols["offset"].append(np.full(k, off, np.float32))
+        cg = model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")]
         if model.tail is not None:
-            cols["p_slow"].append(model.slow_p(o["ctx"], r / np.sqrt(var), n))
-            cols["pi0"].append(model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n))
+            zz = r / np.sqrt(var)
+            ps = model.slow_p(o["ctx"], zz, n)
+            p0 = model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n)
+            th = np.ones(k)
+            if model.molpause is not None:
+                # this molecule-strand's pause propensity, from the opposite position
+                # parity, on CG-free uncensored observations (molpause.py)
+                use = (~cg) & unc & np.isfinite(zz)
+                eb = MP.band_expect(model, o["ctx"][use], n[use])
+                th = MP.apply_cross(o["pos"], *MP.theta_by_parity(o["pos"][use], zz[use], eb,
+                                                                  model.molpause["alpha"]))
+                ps = np.minimum(ps * MP.factor(th, zz, model.molpause), 1.0)
+                p0 = np.minimum(p0 * MP.factor(th, np.full(k, M.TAIL_T0), model.molpause), 1.0)
+            cols["p_slow"].append(ps); cols["pi0"].append(p0); cols["theta"].append(th)
         cols["censored"].append(o["censored"])
-        cols["cg"].append(model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")])
+        cols["cg"].append(cg)
     if not names:
         return {}
     out = {k: np.concatenate(v) for k, v in cols.items() if v}
