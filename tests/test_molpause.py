@@ -3,7 +3,7 @@ differ log-normally (sd 0.8, ~14-fold 5th-95th as on real Revio data) and
 cluster in runs (extension prob 0.4). Without the
 correction, pause-prone molecules give too many small p and quiet ones too few;
 with it, p is calibrated WITHIN thirds of propensity. Pause sizes here do not
-depend on the molecule, so beta should be ~1 through the pause-dominated tail."""
+depend on the molecule, so c (the molecule-independent share) is small in the pause band."""
 import os
 import sys
 
@@ -51,9 +51,11 @@ def _by_third(het, tag, x):
     return [float(np.mean(p[grp == g] <= x)) / x for g in range(3)]
 
 
-def test_beta_near_one_in_pause_tail(het):
-    b = MP.beta(np.array([4.0, 5.0]), het["meta"])
-    assert np.all(b > 0.7), het["meta"]["beta_raw"]
+def test_tail_scales_with_molecule_in_pause_band(het):
+    # pause sizes do not depend on the molecule here: the 4-5 SD tail is almost all
+    # molecule-proportional (c small)
+    c = MP.share_indep(np.array([4.0, 5.0]), het["meta"])
+    assert np.all(c < 0.3), het["meta"]["c_raw"]
 
 
 def test_uncorrected_is_miscalibrated_within_molecules(het):

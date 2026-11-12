@@ -1,12 +1,17 @@
 """Per-molecule pause propensity (Visualize_v2_HowItWorks + PauseHeterogeneity ELN entries).
 
 Real Revio data: molecule-strands differ ~14-fold (5th-95th percentile) in how often
-they pause at 4-8 SD, and that propensity carries into the tail one-for-one at
-z ~ 3.5-5 but fades with depth: beta(t) = d log S_m(t) / d log theta_m measured
-1.0 at 4 SD, 0.79 at 6, 0.50 at 7, 0.22 at 8, ~0 beyond 8.5 (8 x 1 Mb, HG01081 s4).
-Moderate pauses are a property of the molecule; large events are not. So:
+they pause at 4-8 SD. A molecule's tail at depth t is a MOLECULE-INDEPENDENT part,
+which every molecule carries, plus a part proportional to its own pause rate:
 
-    p_m(z) = p(z) * theta_m ** beta(z)
+    S_m(t) / S(t) = c(t) + (1 - c(t)) * theta_m        so   p_m(z) = p(z) * [c(z) + (1 - c(z)) theta_m]
+
+c(t) is fitted across deciles of theta (8 x 1 Mb, HG01081 s4): near 0 at 4 SD,
+about 0.2 at 6 and rising to 1 beyond about 8.5 (large events are not a property
+of the molecule). A power law theta^beta(t) was tried first. Held out, it
+over-shrank quiet molecules (1.43-1.52x too many small p) and, through Jensen on
+the skewed theta, lowered p on average. The linear form has a floor for quiet
+molecules and keeps the population mean.
 
 theta_m: the molecule-strand's ratio of observed to expected pause-band counts
 (BAND = [4, 8) SD), shrunk toward 1. To keep an observation out of its own
@@ -24,7 +29,7 @@ Var(theta) = 1/alpha comes from the COVARIANCE of the two halves' ratios across
 molecule-strands (independent noise, shared theta); phi from the halves'
 variance beyond that.
 
-beta(t), alpha and phi are fitted once per model (fit) and stored next to it as
+c(t), alpha and phi are fitted once per model (fit) and stored next to it as
 <model>.molpause.json; ExpectedModel loads it when present.
 """
 from __future__ import annotations
@@ -36,7 +41,7 @@ import numpy as np
 
 BAND = (4.0, 8.0)
 T_GRID = np.arange(2.0, 10.01, 0.5)
-MIN_K_BETA = 100          # tail count needed to trust beta at a grid point
+MIN_K_BETA = 100          # tail count needed to trust c at a grid point
 
 
 def band_expect(model, ctx, n):
@@ -88,18 +93,20 @@ def prior_from_halves(KA, EA, KB, EB):
     return 1.0 / var_t, max(phi, 1.0), float(m)
 
 
-def beta(z: np.ndarray, meta: Dict) -> np.ndarray:
-    t, b = np.array(meta["t"]), np.array(meta["beta"])
-    return np.interp(np.asarray(z, float), t, b, left=b[0], right=0.0)
+def share_indep(z: np.ndarray, meta: Dict) -> np.ndarray:
+    """c(z): molecule-independent share of the slow tail at depth z."""
+    t, c = np.array(meta["t"]), np.array(meta["c"])
+    return np.interp(np.asarray(z, float), t, c, left=c[0], right=1.0)
 
 
 def factor(theta: np.ndarray, z: np.ndarray, meta: Dict) -> np.ndarray:
-    return np.power(theta, beta(z, meta))
+    c = share_indep(z, meta)
+    return c + (1.0 - c) * theta
 
 
 def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     """groups: one dict per molecule-strand with CG-free arrays pos, z, e_band.
-    alpha from all positions; beta(t) from cross-parity theta deciles."""
+    alpha, phi from the two halves; c(t) from cross-half theta deciles."""
     hc = np.array([sum(half_counts(g["pos"], g["z"], g["e_band"]), ()) for g in groups])  # KA EA KB EB
     alpha, phi, mean_ratio = prior_from_halves(hc[:, 0], hc[:, 1], hc[:, 2], hc[:, 3])
     K, E = hc[:, 0] + hc[:, 2], hc[:, 1] + hc[:, 3]
@@ -115,24 +122,32 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     for ti, t in enumerate(T_GRID):
         r = np.array([np.mean(zs[dg == i] >= t) / S_all[ti] if S_all[ti] > 0 else np.nan for i in range(10)])
         k = np.array([int((zs[dg == i] >= t).sum()) for i in range(10)])
-        ok = np.isfinite(r) & (r > 0) & (k >= 10)
-        raw.append(float(np.polyfit(np.log(mth[ok]), np.log(r[ok]), 1, w=np.sqrt(k[ok]))[0])
-                   if ok.sum() >= 4 and k.sum() >= MIN_K_BETA else np.nan)
+        ok = np.isfinite(r) & (k >= 10)
+        if ok.sum() >= 4 and k.sum() >= MIN_K_BETA:
+            # r - theta = c (1 - theta), weighted least squares (weights ~ counts)
+            x, y, w = 1 - mth[ok], r[ok] - mth[ok], k[ok].astype(float)
+            raw.append(float(np.sum(w * x * y) / np.sum(w * x * x)))
+        else:
+            raw.append(np.nan)
         ktot.append(int(k.sum()))
     raw = np.array(raw)
-    # beyond the last trusted point beta -> 0 (the measured trend); from BAND[0] on
-    # non-increasing (deeper tail cannot depend MORE on the molecule than shallower)
-    b = raw.copy()
-    last = int(np.flatnonzero(np.isfinite(b)).max())
-    b[last + 1:] = 0.0
+    # beyond the last trusted point c -> 1 (the measured trend); from BAND[0] on
+    # non-decreasing (a deeper tail cannot depend MORE on the molecule)
+    c = raw.copy()
+    last = int(np.flatnonzero(np.isfinite(c)).max())
+    c[last + 1:] = 1.0
+    c = np.clip(c, 0, 1)
     i0 = int(np.searchsorted(T_GRID, BAND[0]))
-    b[i0:] = np.minimum.accumulate(np.clip(b[i0:], 0, None))
-    b = np.clip(b, 0, 1.0)
+    c[i0:] = np.maximum.accumulate(c[i0:])
+    # decile table kept for the ELN figure
+    dec = [dict(decile=i + 1, theta=float(mth[i]),
+                ratio=[float(np.mean(zs[dg == i] >= t) / S_all[ti]) if S_all[ti] > 0 else None
+                       for ti, t in enumerate(T_GRID)]) for i in range(10)]
     meta = dict(band=list(BAND), alpha=alpha, phi=phi, half_block=HALF_BLOCK, mean_ratio=mean_ratio,
-                t=T_GRID.tolist(), beta=b.tolist(), beta_raw=raw.tolist(),
+                t=T_GRID.tolist(), c=c.tolist(), c_raw=raw.tolist(), deciles=dec,
                 k_total=ktot, n_molecule_strands=len(groups), n_obs=int(zs.size),
                 theta_quantiles=np.quantile(K / np.maximum(E, 1e-9), [.05, .25, .5, .75, .95]).tolist())
-    log(f"[molpause] alpha {alpha:.3f} phi {phi:.3f} mean ratio {mean_ratio:.3f}  beta {np.round(b, 3).tolist()}")
+    log(f"[molpause] alpha {alpha:.3f} phi {phi:.3f} mean ratio {mean_ratio:.3f}  c(t) {np.round(c, 3).tolist()}")
     return meta
 
 
