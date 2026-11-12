@@ -72,6 +72,7 @@ def main():
     model = M.ExpectedModel(a.model)
     xs = np.logspace(-5, -1, 17)
     calib_rows, ms_rows, blk_rows, summ = [], [], [], {}
+    keep_d = []
     fa = pysam.FastaFile(a.ref)
     for reg in a.regions.split(","):
         chrom, r = reg.split(":"); start, end = map(int, r.split("-"))
@@ -119,6 +120,55 @@ def main():
             blk_rows.append((reg, start + i * BLOCK, int(np.sum(blk == i)), int(Kb[i]), float(Eb[i]),
                              float(Kbo[i] / max(Ebo[i], 1e-9)), float(Kbo[i] / max(Ebm[i], 1e-9))))
         print(reg, json.dumps(summ[reg]), flush=True)
+        keep_d.append((reg, dict(z=d["z"], p=d["p"], e_band=d["e_band"], ms=d["ms"], odd=odd, even=even,
+                                 band=band, th_m=th_m)))
+
+    # ---- mixture: theta scales only the PAUSE part of the tail.
+    # Non-pause noise F(t) is taken as the mirrored fast side, P(z <= -t), pooled over
+    # all regions (no events of interest are fast). Per observation:
+    #   p_mix = p * [F(z) + theta * (S(z) - F(z))] / S(z),   S = pooled slow side
+    # i.e. the context/pass scaling of p is kept, and theta acts on the pause share.
+    zall = np.concatenate([v["z"] for _, v in keep_d])
+    grid = np.arange(-2, 30.001, 0.05)
+    neg = np.sort(-zall); pos_ = np.sort(zall)
+    F = 1 - np.searchsorted(neg, grid, side="left") / neg.size       # P(-z >= t) = P(z <= -t)
+    Sg = 1 - np.searchsorted(pos_, grid, side="left") / pos_.size
+    share = np.clip(1 - F / np.maximum(Sg, 1e-300), 0, 1)               # pause share of the tail at t
+    share[grid < 0] = 0.0
+    # beyond the observed fast tail the share -> 1 (fast side runs out first)
+    last = np.flatnonzero(F > 0).max()
+    share[last + 1:] = 1.0
+    summ["pause_share_at"] = {str(t): float(share[int(round((t + 2) / 0.05))]) for t in (2, 3, 4, 5, 6, 8)}
+    tert_rows = []
+    for reg, v in keep_d:
+        j = np.clip(np.round((v["z"] + 2) / 0.05).astype(int), 0, grid.size - 1)
+        sh = share[j]
+        # theta for the PAUSE part: band counts minus the non-pause expectation
+        Ke = np.where(v["even"], v["band"], 0).astype(float)
+        Ee = np.where(v["even"], v["e_band"], 0.0)
+        th_mix, a_mix, _, _, _ = theta_by(v["ms"], Ke, Ee)   # same counts; applied to the pause share only
+        meths = {"none": np.ones(v["z"].size), "molecule": v["th_m"][v["ms"]]}
+        pp = {"none": v["p"], "molecule": v["p"] * v["th_m"][v["ms"]],
+              "mixture": v["p"] * ((1 - sh) + th_mix[v["ms"]] * sh)}
+        odd = v["odd"]
+        for meth, pv in pp.items():
+            if meth == "mixture":
+                for x in xs:
+                    calib_rows.append((reg, meth, x, float(np.mean(np.minimum(pv[odd], 1) <= x))))
+        # calibration WITHIN molecules grouped by their (even-position) pause propensity
+        th = v["th_m"][v["ms"]]
+        cuts = np.quantile(v["th_m"], [1 / 3, 2 / 3])
+        grp = np.digitize(th, cuts)
+        for meth, pv in pp.items():
+            for gi, gname in enumerate(("quiet third", "middle third", "pause-prone third")):
+                m = odd & (grp == gi)
+                for x in xs:
+                    tert_rows.append((reg, meth, gname, x, float(np.mean(np.minimum(pv[m], 1) <= x))))
+    with open(os.path.join(a.outdir, "calib_by_propensity.tsv"), "w") as fh:
+        fh.write("region\tmethod\tgroup\tx\tfrac\n")
+        for r in tert_rows:
+            fh.write("\t".join(str(q) for q in r) + "\n")
+    print("pause share", summ["pause_share_at"])
 
     def tsv(name, header, rows):
         with open(os.path.join(a.outdir, name), "w") as fh:
