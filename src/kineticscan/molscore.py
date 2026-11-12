@@ -80,8 +80,7 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
                 use = (~cg) & unc & np.isfinite(zz)
                 eb = MP.band_expect(model, o["ctx"][use], n[use])
                 th = MP.apply_cross(o["pos"], *MP.theta_by_half(o["pos"][use], zz[use], eb,
-                                                                model.molpause["alpha"],
-                                                                model.molpause["phi"]))
+                                                                model.molpause["prior"]))
                 ps = np.minimum(ps * MP.factor(th, zz, model.molpause), 1.0)
                 p0 = np.minimum(p0 * MP.factor(th, np.full(k, M.TAIL_T0), model.molpause), 1.0)
             cols["p_slow"].append(ps); cols["pi0"].append(p0); cols["theta"].append(th)

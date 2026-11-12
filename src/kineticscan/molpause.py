@@ -21,15 +21,15 @@ half. Blocks, not alternating bases: pauses come in runs of 1-3 bases, and a run
 straddling both halves would make them dependent (base parity was tried first:
 held-out, the quiet third came out 1.26-1.45x over-corrected).
 
-Shrinkage accounts for that clustering: within a molecule, band counts are
-over-dispersed by a factor phi relative to Poisson (a run counts several
-bases), so the estimate uses effective counts K/phi, E/phi:
-    theta = (K/phi + alpha) / (E/phi + alpha)
-Var(theta) = 1/alpha comes from the COVARIANCE of the two halves' ratios across
-molecule-strands (independent noise, shared theta); phi from the halves'
-variance beyond that.
+theta is the posterior mean under a LOG-NORMAL prior (mean 1, variance V) with a
+Poisson likelihood on effective counts K/phi, E/phi; phi is the within-molecule
+over-dispersion (a pause run counts several bases). V comes from the COVARIANCE
+of the two halves' ratios across molecule-strands (independent noise, shared
+theta); phi from the halves' variance beyond that. A gamma prior with the same
+variance (shape 0.73) was tried first: it puts heavy mass near theta = 0 and,
+held out, left the quiet third 1.17-1.46x over-corrected.
 
-c(t), alpha and phi are fitted once per model (fit) and stored next to it as
+c(t), the prior (V) and phi are fitted once per model (fit) and stored next to it as
 <model>.molpause.json; ExpectedModel loads it when present.
 """
 from __future__ import annotations
@@ -65,10 +65,25 @@ def half_counts(pos, z, e_band):
     return [(float(b[h == i].sum()), float(e_band[h == i].sum())) for i in (0, 1)]
 
 
-def theta_by_half(pos: np.ndarray, z: np.ndarray, e_band: np.ndarray, alpha: float, phi: float):
+LOG_GRID = np.exp(np.linspace(np.log(0.02), np.log(50.0), 241))
+
+
+def posterior_theta(K: float, E: float, prior: Dict) -> float:
+    """Posterior mean of theta: log-normal prior (mean 1, sigma), Poisson(K/phi | theta E/phi)."""
+    if E <= 0:
+        return 1.0
+    s = prior["sigma"]; phi = prior["phi"]
+    lt = np.log(LOG_GRID)
+    logw = -0.5 * ((lt + 0.5 * s * s) / s) ** 2          # log-normal in log theta (uniform log grid)
+    logw += (K / phi) * lt - LOG_GRID * (E / phi)
+    w = np.exp(logw - logw.max())
+    return float(np.sum(w * LOG_GRID) / np.sum(w))
+
+
+def theta_by_half(pos: np.ndarray, z: np.ndarray, e_band: np.ndarray, prior: Dict):
     """(theta estimated on half 0, theta estimated on half 1) for ONE molecule-strand.
     An empty half gives the prior mean, 1."""
-    return tuple((K / phi + alpha) / (E / phi + alpha) for K, E in half_counts(pos, z, e_band))
+    return tuple(posterior_theta(K, E, prior) for K, E in half_counts(pos, z, e_band))
 
 
 def apply_cross(pos_all: np.ndarray, th0: float, th1: float) -> np.ndarray:
@@ -76,13 +91,13 @@ def apply_cross(pos_all: np.ndarray, th0: float, th1: float) -> np.ndarray:
     return np.where(half_of(pos_all) == 0, th1, th0)
 
 
-def cross_theta(pos, z, e_band, alpha, phi):
-    return apply_cross(pos, *theta_by_half(pos, z, e_band, alpha, phi))
+def cross_theta(pos, z, e_band, prior):
+    return apply_cross(pos, *theta_by_half(pos, z, e_band, prior))
 
 
 def prior_from_halves(KA, EA, KB, EB):
-    """alpha (= 1/Var theta) from the cross-half covariance of ratios, and the
-    within-molecule over-dispersion phi."""
+    """Var(theta) from the cross-half covariance of ratios (returned as alpha = 1/Var
+    for the record), and the within-molecule over-dispersion phi."""
     ok = (EA > 0) & (EB > 0)
     m = (KA.sum() + KB.sum()) / (EA.sum() + EB.sum())
     rA, rB = KA[ok] / EA[ok] - m, KB[ok] / EB[ok] - m
@@ -106,13 +121,14 @@ def factor(theta: np.ndarray, z: np.ndarray, meta: Dict) -> np.ndarray:
 
 def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     """groups: one dict per molecule-strand with CG-free arrays pos, z, e_band.
-    alpha, phi from the two halves; c(t) from cross-half theta deciles."""
+    prior variance and phi from the two halves; c(t) from cross-half theta deciles."""
     hc = np.array([sum(half_counts(g["pos"], g["z"], g["e_band"]), ()) for g in groups])  # KA EA KB EB
     alpha, phi, mean_ratio = prior_from_halves(hc[:, 0], hc[:, 1], hc[:, 2], hc[:, 3])
+    prior = dict(sigma=float(np.sqrt(np.log1p(1.0 / alpha))), phi=phi)
     K, E = hc[:, 0] + hc[:, 2], hc[:, 1] + hc[:, 3]
     zs, ths = [], []
     for g in groups:
-        zs.append(g["z"]); ths.append(cross_theta(g["pos"], g["z"], g["e_band"], alpha, phi))
+        zs.append(g["z"]); ths.append(cross_theta(g["pos"], g["z"], g["e_band"], prior))
     zs, ths = np.concatenate(zs), np.concatenate(ths)
     qs = np.quantile(ths, np.linspace(0, 1, 11))
     dg = np.clip(np.searchsorted(qs, ths, side="right") - 1, 0, 9)
@@ -143,11 +159,12 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     dec = [dict(decile=i + 1, theta=float(mth[i]),
                 ratio=[float(np.mean(zs[dg == i] >= t) / S_all[ti]) if S_all[ti] > 0 else None
                        for ti, t in enumerate(T_GRID)]) for i in range(10)]
-    meta = dict(band=list(BAND), alpha=alpha, phi=phi, half_block=HALF_BLOCK, mean_ratio=mean_ratio,
+    meta = dict(band=list(BAND), prior=dict(kind="lognormal", mean=1.0, **prior), var_theta=1.0 / alpha,
+                alpha_gamma_equivalent=alpha, phi=phi, half_block=HALF_BLOCK, mean_ratio=mean_ratio,
                 t=T_GRID.tolist(), c=c.tolist(), c_raw=raw.tolist(), deciles=dec,
                 k_total=ktot, n_molecule_strands=len(groups), n_obs=int(zs.size),
                 theta_quantiles=np.quantile(K / np.maximum(E, 1e-9), [.05, .25, .5, .75, .95]).tolist())
-    log(f"[molpause] alpha {alpha:.3f} phi {phi:.3f} mean ratio {mean_ratio:.3f}  c(t) {np.round(c, 3).tolist()}")
+    log(f"[molpause] var(theta) {1 / alpha:.3f} sigma {prior['sigma']:.3f} phi {phi:.3f} mean ratio {mean_ratio:.3f}  c(t) {np.round(c, 3).tolist()}")
     return meta
 
 
