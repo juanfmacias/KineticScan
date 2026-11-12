@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Train the expected-kinetics model (sitemodel) on an aligned HiFi BAM.
+
+Usage:
+  train_sitemodel.py --bam ALN.bam --ref REF.fa --out-prefix PREFIX \
+      [--chroms chr1,...] [--threads 8] [--A 9] [--min-passes 3] \
+      [--min-count 50] [--winsor-k 4]
+Writes PREFIX.npz (mu/kappa/level/count per context, IPD and PW) and
+PREFIX.json (windows, pass law, held-out window R^2, stats, provenance).
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from kineticscan import sitectx as S, sitemodel as M  # noqa: E402
+
+
+def log(msg):
+    print(f"[train {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bam", required=True); ap.add_argument("--ref", required=True)
+    ap.add_argument("--out-prefix", required=True)
+    ap.add_argument("--chroms", default=",".join([f"chr{i}" for i in range(1, 23)] + ["chrX"]))
+    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--A", type=int, default=9)
+    ap.add_argument("--min-passes", type=int, default=3)
+    ap.add_argument("--min-count", type=int, default=50)
+    ap.add_argument("--winsor-k", type=float, default=4.0)
+    ap.add_argument("--frac", type=float, default=1.0)
+    a = ap.parse_args()
+    os.makedirs(os.path.dirname(os.path.abspath(a.out_prefix)), exist_ok=True)
+    params = dict(vars(a), spec=M.DEFAULTS)
+    prov = S.provenance(a.bam, params)
+    log(f"provenance: commit {prov['kineticscan_commit']} dirty={prov['kineticscan_dirty']} "
+        f"job={prov['slurm_job_id']}  RG={prov['read_groups']}")
+    t = time.time()
+    res = M.train(a.bam, a.ref, a.chroms.split(","), A=a.A, frac=a.frac,
+                  min_passes=a.min_passes, min_count=a.min_count, winsor_k=a.winsor_k,
+                  threads=a.threads, log=log)
+    M.save(res, a.out_prefix, prov)
+    m = res["model"]
+    log(f"trained in {time.time() - t:.0f} s")
+    log(f"pass bins x=mean(1/n): {[round(x, 4) for x in m['pass_bin_x']]}")
+    log(f"pass bins n_obs:       {m['pass_bin_n']}")
+    for ch in ("ipd", "pw"):
+        c = m[ch]
+        log(f"[{ch}] window {c['offsets']}  obs {c['n_obs']:,}  winsorized {c['n_winsorized']:,} "
+            f"({c['n_winsorized'] / max(c['n_obs'], 1):.4%})")
+        log(f"[{ch}] pass law a={c['pass_law']['a']:.4f} b={c['pass_law']['b']:.4f}  "
+            f"pooled resid var by bin: {[None if v != v else round(v, 4) for v in c['pooled_resid_var_by_bin']]}")
+        log(f"[{ch}] cells {c['cells']:,}  at backoff level: {c['cells_at_level']}  "
+            f"unresolved {c['cells_unresolved']}")
+        log(f"[{ch}] count q0/1/5/50/95/100: {[int(x) for x in c['count_quantiles']]}")
+        log(f"[{ch}] kappa q1/5/50/95/99: {[round(x, 3) for x in c['kappa_quantiles']]}")
+        for w in sorted(c["window_heldout_r2"], key=lambda w: -w["heldout_r2"]):
+            log(f"[{ch}]   held-out R2 {w['heldout_r2']:.5f}  k={w['k']:2d}  [{w['window'][0]:+d},{w['window'][-1]:+d}]")
+    log("done")
+
+
+if __name__ == "__main__":
+    main()

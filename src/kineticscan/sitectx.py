@@ -85,26 +85,29 @@ def _clean_centres(good: np.ndarray, d: np.ndarray, A: int) -> np.ndarray:
     return out
 
 
-def sample_region(bam_path: str, ref_fasta: str, chrom: str,
-                  start: int = 0, end: Optional[int] = None, A: int = 12,
-                  frac: float = 0.002, min_passes: int = 3, seed: int = 0
-                  ) -> Dict[str, np.ndarray]:
-    """Sample clean observations from primary reads in chrom:[start,end).
-
-    Returns arrays: ctx (N, 2A+1) uint8, y_ipd/y_pw float32 (log1p frames),
-    n uint8 (strand pass count, capped 255), strand int8 (+1/-1), pos int64
-    (reference position), has_cg bool (window contains a CG dinucleotide in
-    read orientation; CpG is a control, not training data -- README/SPEC §7)."""
+def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
+                   start: int = 0, end: Optional[int] = None, A: int = 12,
+                   frac: float = 1.0, min_passes: int = 3, seed: int = 0,
+                   stats: Optional[Dict[str, int]] = None):
+    """Yield clean observations from primary reads in chrom:[start,end), one
+    dict per (read, strand) with any kept positions:
+      ctx (N, 2A+1) uint8 read-oriented context, y_ipd / y_pw float32
+      (log1p frames), n int (the strand's pass count), strand +1/-1,
+      pos int64 (reference position).
+    `frac` < 1 subsamples positions (seeded). `stats`, if given, is updated
+    in place (reads_seen, reads_used, no_kinetics, one_strand_empty,
+    positions_clean)."""
     rng = np.random.default_rng(seed)
+    if stats is None:
+        stats = {}
+    for k in ("reads_seen", "reads_used", "no_kinetics", "one_strand_empty",
+              "positions_clean"):
+        stats.setdefault(k, 0)
     with pysam.FastaFile(ref_fasta) as fa:
         clen = fa.get_reference_length(chrom)
         end = clen if end is None else min(end, clen)
         rcodes = encode_seq(fa.fetch(chrom, 0, clen))
-    W = 2 * A + 1
     offs = np.arange(-A, A + 1)
-    ctx_l: List[np.ndarray] = []; yi_l: List[np.ndarray] = []; yp_l: List[np.ndarray] = []
-    n_l: List[np.ndarray] = []; s_l: List[np.ndarray] = []; p_l: List[np.ndarray] = []
-    stats = dict(reads_seen=0, reads_used=0, no_kinetics=0, positions_clean=0)
     with pysam.AlignmentFile(bam_path, "rb") as bam:
         for rec in bam.fetch(chrom, start, end):
             if rec.is_secondary or rec.is_supplementary or rec.is_unmapped:
@@ -121,7 +124,7 @@ def sample_region(bam_path: str, ref_fasta: str, chrom: str,
             fp = np.asarray(rec.get_tag("fp"), dtype=np.uint8)
             rp = np.asarray(rec.get_tag("rp"), dtype=np.uint8)
             # A strand with zero passes carries an EMPTY fi/fp (or ri/rp) array
-            # while the tag is still present (seen on ~6% of HG01081 s4 reads).
+            # while the tag is still present (~3% of HG01081 s4 reads).
             # Judge each strand on its own; drop only the empty one.
             f_ok = fi.size == fp.size == L
             r_ok = ri.size == rp.size == L
@@ -129,7 +132,7 @@ def sample_region(bam_path: str, ref_fasta: str, chrom: str,
                 stats["no_kinetics"] += 1
                 continue
             if not (f_ok and r_ok):
-                stats["one_strand_empty"] = stats.get("one_strand_empty", 0) + 1
+                stats["one_strand_empty"] += 1
             fn, rn = int(rec.get_tag("fn")), int(rec.get_tag("rn"))
             if not f_ok:
                 fn = -1                 # never passes min_passes
@@ -160,34 +163,61 @@ def sample_region(bam_path: str, ref_fasta: str, chrom: str,
                     (-1, m_ipd, m_pw, m_n, L - 1 - qs)):
                 if npass < 0 or npass < min_passes:
                     continue
-                keep = rng.random(qs.size) < frac
-                if not keep.any():
-                    continue
-                qk, ik = qs[keep], idx[keep]
+                if frac < 1.0:
+                    keep = rng.random(qs.size) < frac
+                    if not keep.any():
+                        continue
+                    qk, ik = qs[keep], idx[keep]
+                else:
+                    qk, ik = qs, idx
                 cp = ipd[ik]
                 ok = cp != 255                    # right-censored: excluded (SPEC §12)
                 qk, ik, cp = qk[ok], ik[ok], cp[ok]
+                if qk.size == 0:
+                    continue
                 rk = r[qk]
                 win = rcodes[rk[:, None] + offs[None, :]]
                 if strand < 0:
                     win = _COMP_CODE[win[:, ::-1]]
-                ctx_l.append(win)
-                yi_l.append(np.log1p(codec.decode(cp)).astype(np.float32))
-                yp_l.append(np.log1p(codec.decode(pw[ik])).astype(np.float32))
-                n_l.append(np.full(qk.size, min(npass, 255), dtype=np.uint8))
-                s_l.append(np.full(qk.size, strand, dtype=np.int8))
-                p_l.append(rk)
+                yield dict(ctx=win,
+                           y_ipd=np.log1p(codec.decode(cp)).astype(np.float32),
+                           y_pw=np.log1p(codec.decode(pw[ik])).astype(np.float32),
+                           n=int(npass), strand=strand, pos=rk)
+
+
+def has_cg(ctx: np.ndarray) -> np.ndarray:
+    """Row mask: the read-oriented window contains a CG dinucleotide."""
+    return ((ctx[:, :-1] == 1) & (ctx[:, 1:] == 2)).any(axis=1)
+
+
+def sample_region(bam_path: str, ref_fasta: str, chrom: str,
+                  start: int = 0, end: Optional[int] = None, A: int = 12,
+                  frac: float = 0.002, min_passes: int = 3, seed: int = 0
+                  ) -> Dict[str, np.ndarray]:
+    """Sample clean observations from primary reads in chrom:[start,end).
+
+    Returns arrays: ctx (N, 2A+1) uint8, y_ipd/y_pw float32 (log1p frames),
+    n uint8 (strand pass count, capped 255), strand int8 (+1/-1), pos int64
+    (reference position), has_cg bool (window contains a CG dinucleotide in
+    read orientation; CpG is a control, not training data -- README/SPEC §7)."""
+    W = 2 * A + 1
+    stats: Dict[str, int] = {}
+    ctx_l, yi_l, yp_l, n_l, s_l, p_l = [], [], [], [], [], []
+    for o in iter_clean_obs(bam_path, ref_fasta, chrom, start, end, A=A, frac=frac,
+                            min_passes=min_passes, seed=seed, stats=stats):
+        m = o["pos"].size
+        ctx_l.append(o["ctx"]); yi_l.append(o["y_ipd"]); yp_l.append(o["y_pw"])
+        n_l.append(np.full(m, min(o["n"], 255), dtype=np.uint8))
+        s_l.append(np.full(m, o["strand"], dtype=np.int8)); p_l.append(o["pos"])
     if ctx_l:
-        ctx = np.concatenate(ctx_l)
-        out = dict(ctx=ctx, y_ipd=np.concatenate(yi_l), y_pw=np.concatenate(yp_l),
-                   n=np.concatenate(n_l), strand=np.concatenate(s_l),
-                   pos=np.concatenate(p_l))
+        out = dict(ctx=np.concatenate(ctx_l), y_ipd=np.concatenate(yi_l),
+                   y_pw=np.concatenate(yp_l), n=np.concatenate(n_l),
+                   strand=np.concatenate(s_l), pos=np.concatenate(p_l))
     else:
         out = dict(ctx=np.zeros((0, W), np.uint8), y_ipd=np.zeros(0, np.float32),
                    y_pw=np.zeros(0, np.float32), n=np.zeros(0, np.uint8),
                    strand=np.zeros(0, np.int8), pos=np.zeros(0, np.int64))
-    c = out["ctx"]
-    out["has_cg"] = ((c[:, :-1] == 1) & (c[:, 1:] == 2)).any(axis=1)
+    out["has_cg"] = has_cg(out["ctx"])
     out["stats"] = stats
     return out
 
