@@ -166,3 +166,30 @@ def test_marginalize_matches_direct_keys():
     c_full = np.bincount(M.keys(ctx, 3, full), minlength=4 ** 6)
     c_sub = np.bincount(M.keys(ctx, 3, sub), minlength=4 ** 3)
     assert np.array_equal(M.marginalize(c_full, full, sub), c_sub)
+
+
+def test_cell_has_cg_flags_only_adjacent_cg():
+    offs = [-2, -1, 0, 1]
+    cg = M.cell_has_cg(offs)
+    def idx(s):  # bases at offsets -2..+1
+        return int("".join(str("ACGT".index(b)) for b in s), 4)
+    assert cg[idx("ACGA")] and cg[idx("CGAA")] and cg[idx("AACG")]
+    assert not cg[idx("GCAA")] and not cg[idx("CAGA")]
+    gap = M.cell_has_cg([-2, 0])           # non-adjacent offsets never form a CG
+    assert not gap.any()
+
+
+def test_trained_model_flags_cg_cells(trained):
+    res, _ = trained
+    cg = res["arrays"]["ipd_has_cg"]; lev = res["arrays"]["ipd_level"]
+    assert cg.sum() > 0
+    assert np.all(lev[cg] > 0)              # CG cells never trained on their own context
+
+
+def test_backoff_resolves_every_cell(trained):
+    # every cell, including CG cells whose CG survives the measured drop order,
+    # must end with an expectation (worst case the global mean)
+    res, _ = trained
+    assert res["model"]["ipd"]["cells_unresolved"] == 0
+    assert res["model"]["pw"]["cells_unresolved"] == 0
+    assert np.isfinite(res["arrays"]["ipd_mu"]).all()

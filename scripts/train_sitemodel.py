@@ -28,21 +28,25 @@ def main():
     ap.add_argument("--out-prefix", required=True)
     ap.add_argument("--chroms", default=",".join([f"chr{i}" for i in range(1, 23)] + ["chrX"]))
     ap.add_argument("--threads", type=int, default=8)
-    ap.add_argument("--A", type=int, default=9)
+    ap.add_argument("--A", type=int, default=10)
+    ap.add_argument("--spec", choices=sorted(M.SPECS), default="v1")
+    ap.add_argument("--tmpdir", default=None, help="worker sum files (default: next to --out-prefix)")
     ap.add_argument("--min-passes", type=int, default=3)
     ap.add_argument("--min-count", type=int, default=50)
     ap.add_argument("--winsor-k", type=float, default=4.0)
     ap.add_argument("--frac", type=float, default=1.0)
     a = ap.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(a.out_prefix)), exist_ok=True)
-    params = dict(vars(a), spec=M.DEFAULTS)
+    spec = M.SPECS[a.spec]
+    params = dict(vars(a), spec_windows=spec)
     prov = S.provenance(a.bam, params)
     log(f"provenance: commit {prov['kineticscan_commit']} dirty={prov['kineticscan_dirty']} "
         f"job={prov['slurm_job_id']}  RG={prov['read_groups']}")
     t = time.time()
     res = M.train(a.bam, a.ref, a.chroms.split(","), A=a.A, frac=a.frac,
                   min_passes=a.min_passes, min_count=a.min_count, winsor_k=a.winsor_k,
-                  threads=a.threads, log=log)
+                  threads=a.threads, spec=spec,
+                  tmpdir=a.tmpdir or os.path.dirname(os.path.abspath(a.out_prefix)), log=log)
     M.save(res, a.out_prefix, prov)
     m = res["model"]
     log(f"trained in {time.time() - t:.0f} s")

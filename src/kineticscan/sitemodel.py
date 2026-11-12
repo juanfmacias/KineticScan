@@ -33,7 +33,7 @@ import numpy as np
 
 from . import sitectx as S
 
-PASS_EDGES = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 10**9])
+PASS_EDGES = np.array([3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 10**9])   # min_passes >= 3
 NB = PASS_EDGES.size - 1
 
 
@@ -72,17 +72,16 @@ def _init(g):
     _G.clear(); _G.update(g)
 
 
-def _flush_bincount(dst: Dict[str, np.ndarray], key: np.ndarray, y: np.ndarray,
-                    prefix: str, n: int):
-    dst[prefix + "c"] += np.bincount(key, minlength=n)
+def _add_bincount(dst: Dict[str, np.ndarray], key: np.ndarray, y: np.ndarray,
+                  prefix: str, n: int):
+    dst[prefix + "c"] += np.bincount(key, minlength=n).astype(dst[prefix + "c"].dtype)
     dst[prefix + "s"] += np.bincount(key, weights=y, minlength=n)
     dst[prefix + "q"] += np.bincount(key, weights=y.astype(np.float64) ** 2, minlength=n)
 
 
-def _iter_batches(chrom, chrom_idx, flush_at=4_000_000):
+def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
     """Yield concatenated CG-free observation batches for one chromosome."""
     g = _G
-    stats: Dict[str, int] = {}
     buf = {k: [] for k in ("ctx", "yi", "yp", "nb", "ninv", "half")}
     nbuf = 0
     it = S.iter_clean_obs(g["bam"], g["ref"], chrom, A=g["A"], frac=g["frac"],
@@ -101,83 +100,106 @@ def _iter_batches(chrom, chrom_idx, flush_at=4_000_000):
         buf["half"].append(((blk * 2654435761) % 2**32) % 2 == 0)   # True = train
         nbuf += npos
         if nbuf >= flush_at:
-            yield {k: np.concatenate(v) for k, v in buf.items()}, stats
+            yield {k: np.concatenate(v) for k, v in buf.items()}
             buf = {k: [] for k in buf}; nbuf = 0
     if nbuf:
-        yield {k: np.concatenate(v) for k, v in buf.items()}, stats
-    else:
-        yield None, stats
+        yield {k: np.concatenate(v) for k, v in buf.items()}
 
 
-def _pass1(args):
-    chrom, ci = args
-    g = _G
-    out = {}
+def _alloc(phase):
+    g = _G; out = {}
     for ch in ("ipd", "pw"):
         nc = 4 ** len(g[ch]["offsets"])
-        for s in "csq":
-            out[f"{ch}_{s}"] = np.zeros(nc, np.float64 if s != "c" else np.int64)
-    stats = {}
-    for b, stats in _iter_batches(chrom, ci):
-        if b is None:
+        if phase == 1:
+            out[f"{ch}_c"] = np.zeros(nc, np.int32)
+            out[f"{ch}_s"] = np.zeros(nc); out[f"{ch}_q"] = np.zeros(nc)
             continue
-        for ch, y in (("ipd", b["yi"]), ("pw", b["yp"])):
-            k = keys(b["ctx"], g["A"], g[ch]["offsets"])
-            _flush_bincount(out, k, y, f"{ch}_", 4 ** len(g[ch]["offsets"]))
-    return chrom, out, stats
-
-
-def _pass2(args):
-    chrom, ci = args
-    g = _G
-    out = {}
-    for ch in ("ipd", "pw"):
-        nc = 4 ** len(g[ch]["offsets"]); nm = 4 ** len(g[ch]["max_offsets"])
-        out[f"{ch}_mc"] = np.zeros((nc, NB), np.int64)
+        nm = 4 ** len(g[ch]["max_offsets"])
+        out[f"{ch}_mc"] = np.zeros((nc, NB), np.int32)
         out[f"{ch}_ms"] = np.zeros((nc, NB)); out[f"{ch}_mq"] = np.zeros((nc, NB))
         for h in ("tr", "te"):
-            out[f"{ch}_{h}c"] = np.zeros(nm, np.int64)
+            out[f"{ch}_{h}c"] = np.zeros(nm, np.int32)
             out[f"{ch}_{h}s"] = np.zeros(nm); out[f"{ch}_{h}q"] = np.zeros(nm)
         out[f"{ch}_winsorized"] = np.zeros(1, np.int64)
         out[f"{ch}_seen"] = np.zeros(1, np.int64)
-    out["ninv_s"] = np.zeros(NB); out["ninv_c"] = np.zeros(NB, np.int64)
-    stats = {}
-    for b, stats in _iter_batches(chrom, ci):
-        if b is None:
-            continue
-        out["ninv_s"] += np.bincount(b["nb"], weights=b["ninv"], minlength=NB)
-        out["ninv_c"] += np.bincount(b["nb"], minlength=NB)
+    if phase == 2:
+        out["ninv_s"] = np.zeros(NB); out["ninv_c"] = np.zeros(NB, np.int64)
+    return out
+
+
+def _accumulate(phase, out, b):
+    g = _G
+    if phase == 1:
         for ch, y in (("ipd", b["yi"]), ("pw", b["yp"])):
-            gc = g[ch]
-            k = keys(b["ctx"], g["A"], gc["offsets"])
-            lim = gc["w_lo"][k], gc["w_hi"][k]
-            ok = (y >= lim[0]) & (y <= lim[1])
-            out[f"{ch}_seen"] += y.size
-            out[f"{ch}_winsorized"] += int((~ok).sum())
-            nc = 4 ** len(gc["offsets"])
-            flat = k[ok] * NB + b["nb"][ok]
-            yy = y[ok].astype(np.float64)
-            out[f"{ch}_mc"] += np.bincount(flat, minlength=nc * NB).reshape(nc, NB)
-            out[f"{ch}_ms"] += np.bincount(flat, weights=yy, minlength=nc * NB).reshape(nc, NB)
-            out[f"{ch}_mq"] += np.bincount(flat, weights=yy ** 2, minlength=nc * NB).reshape(nc, NB)
-            km = keys(b["ctx"][ok], g["A"], gc["max_offsets"])
-            hh = b["half"][ok]
-            nm = 4 ** len(gc["max_offsets"])
-            for h, sel in (("tr", hh), ("te", ~hh)):
-                _flush_bincount(out, km[sel], yy[sel], f"{ch}_{h}", nm)
-    return chrom, out, stats
+            k = keys(b["ctx"], g["A"], g[ch]["offsets"])
+            _add_bincount(out, k, y, f"{ch}_", 4 ** len(g[ch]["offsets"]))
+        return
+    out["ninv_s"] += np.bincount(b["nb"], weights=b["ninv"], minlength=NB)
+    out["ninv_c"] += np.bincount(b["nb"], minlength=NB)
+    for ch, y in (("ipd", b["yi"]), ("pw", b["yp"])):
+        gc = g[ch]
+        k = keys(b["ctx"], g["A"], gc["offsets"])
+        ok = (y >= gc["w_lo"][k]) & (y <= gc["w_hi"][k])
+        out[f"{ch}_seen"] += y.size
+        out[f"{ch}_winsorized"] += int((~ok).sum())
+        nc = 4 ** len(gc["offsets"])
+        flat = k[ok] * NB + b["nb"][ok]
+        yy = y[ok].astype(np.float64)
+        out[f"{ch}_mc"] += np.bincount(flat, minlength=nc * NB).reshape(nc, NB).astype(np.int32)
+        out[f"{ch}_ms"] += np.bincount(flat, weights=yy, minlength=nc * NB).reshape(nc, NB)
+        out[f"{ch}_mq"] += np.bincount(flat, weights=yy ** 2, minlength=nc * NB).reshape(nc, NB)
+        km = keys(b["ctx"][ok], g["A"], gc["max_offsets"])
+        hh = b["half"][ok]
+        nm = 4 ** len(gc["max_offsets"])
+        for h, sel in (("tr", hh), ("te", ~hh)):
+            _add_bincount(out, km[sel], yy[sel], f"{ch}_{h}", nm)
 
 
-def _reduce(pool, fn, jobs, log):
-    tot = None; allstats = {}
-    for chrom, out, st in pool.imap_unordered(fn, jobs):
+def _work(args):
+    """One worker = one balanced group of chromosomes. Sums go to disk once:
+    v1's IPD arrays are ~6 GB per worker, and returning them through
+    multiprocessing pipes (as v0 did per chromosome) doubles memory per transfer."""
+    phase, gi, group, tmpdir = args
+    out = _alloc(phase); allstats = {}
+    for chrom, ci in group:
+        st: Dict[str, int] = {}
+        for b in _iter_batches(chrom, ci, st):
+            _accumulate(phase, out, b)
         allstats[chrom] = st
-        log(f"    {chrom}: {st}")
-        if tot is None:
-            tot = out
-        else:
-            for k, v in out.items():
-                tot[k] += v
+    path = os.path.join(tmpdir, f"pass{phase}.group{gi}.npz")
+    np.savez(path, **out)
+    return path, allstats
+
+
+def _groups(chroms: List[str], ref: str, n: int) -> List[List[Tuple[str, int]]]:
+    """Greedy longest-first assignment of chromosomes to n groups by length."""
+    import pysam
+    with pysam.FastaFile(ref) as fa:
+        lens = {c: fa.get_reference_length(c) for c in chroms}
+    order = sorted(range(len(chroms)), key=lambda i: -lens[chroms[i]])
+    groups = [[] for _ in range(min(n, len(chroms)))]
+    load = [0] * len(groups)
+    for i in order:
+        j = int(np.argmin(load)); groups[j].append((chroms[i], i)); load[j] += lens[chroms[i]]
+    return groups
+
+
+def _run_phase(phase, g, groups, threads, tmpdir, log):
+    jobs = [(phase, gi, grp, tmpdir) for gi, grp in enumerate(groups)]
+    tot = None; allstats = {}
+    with Pool(threads, initializer=_init, initargs=(g,)) as pool:
+        for path, st in pool.imap_unordered(_work, jobs):
+            for c, v in st.items():
+                log(f"    {c}: {v}")
+            allstats.update(st)
+            with np.load(path) as z:
+                if tot is None:
+                    tot = {k: (z[k].astype(np.int64) if z[k].dtype == np.int32 else z[k].copy())
+                           for k in z.files}
+                else:
+                    for k in z.files:
+                        tot[k] += z[k]
+            os.remove(path)
     return tot, allstats
 
 
@@ -229,6 +251,11 @@ def apply_backoff(mc, ms, mq, offsets, drop_order, x_bin, a, b, min_count):
     full_idx = np.arange(4 ** k)
     digits = np.stack([(full_idx // 4 ** (k - 1 - i)) % 4 for i in range(k)], 1)
     keep = list(offsets)
+    # Extend the measured order with whatever offsets remain, so the last level
+    # is the empty context (global mean). Without this, a CG sitting in the
+    # final kept offsets leaves its cells with no data at any level (v1 chr21
+    # smoke: 2,097,152 IPD cells unresolved).
+    drop_order = list(drop_order) + [o for o in offsets if o not in drop_order]
     for lev in range(len(drop_order) + 1):
         if lev > 0:
             keep = [o for o in keep if o != drop_order[lev - 1]]
@@ -265,7 +292,26 @@ def heldout_window_r2(tr: Tuple, te: Tuple, max_offsets, window, min_count=20) -
 # --------------------------------------------------------------------------- #
 # Driver
 # --------------------------------------------------------------------------- #
-DEFAULTS = {
+SPEC_V1 = {
+    # v1 (2026-11-11): v0's held-out R^2 on all 12.4G HG01081 s4 observations
+    # (job 50912547) still rose at the widest window tested: IPD [-9,+2] .1809
+    # vs [-7,+1] .1664; PW [-8,+1] .4557 vs [-6,0] .4399. Model = those best
+    # windows; IPD test window one base further upstream ([-10,+2], 13 bases,
+    # 67M cells -- the dense limit). Phase0 marginal R^2 at +3 was 0.0000, so
+    # +3 is not tested. drop_order: farthest-from-centre first, upstream before
+    # downstream at equal distance (v0's greedy order was measured on a sample
+    # too small for these widths).
+    "ipd": {"offsets": list(range(-9, 3)), "max_offsets": list(range(-10, 3)),
+            "drop_order": [-9, 2, -8, -7, 1, -6, -5, 0, -1],
+            "candidates": [list(range(-9, 3)), list(range(-10, 3)), list(range(-10, 2)),
+                           list(range(-9, 2)), list(range(-8, 3)), list(range(-7, 2))]},
+    "pw": {"offsets": list(range(-8, 2)), "max_offsets": list(range(-9, 3)),
+           "drop_order": [-8, 1, -7, -6, -5, -4, -3, 0],
+           "candidates": [list(range(-8, 2)), list(range(-9, 2)), list(range(-8, 3)),
+                          list(range(-9, 3)), list(range(-7, 2)), list(range(-6, 1))]},
+}
+
+SPEC_V0 = {
     # Phase0 (HG01081 s4, job 50912378): IPD window [-7,+1], PW [-6,0].
     # drop_order = reverse of the greedy add order measured there.
     "ipd": {"offsets": list(range(-7, 2)), "max_offsets": list(range(-9, 3)),
@@ -281,22 +327,30 @@ DEFAULTS = {
 }
 
 
-def train(bam: str, ref: str, chroms: List[str], A: int = 9, frac: float = 1.0,
+SPECS = {"v0": SPEC_V0, "v1": SPEC_V1}
+DEFAULTS = SPEC_V1
+
+
+def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
           min_passes: int = 3, min_count: int = 50, winsor_k: float = 4.0,
           block: int = 100_000, threads: int = 8, seed: int = 20261111,
-          spec: Optional[Dict] = None, log=print) -> Dict:
+          spec: Optional[Dict] = None, tmpdir: Optional[str] = None, log=print) -> Dict:
     spec = json.loads(json.dumps(spec or DEFAULTS))
+    if min_passes < PASS_EDGES[0]:
+        raise ValueError(f"min_passes must be >= {PASS_EDGES[0]} (pass bins start there)")
     for ch in ("ipd", "pw"):
         need = max(abs(o) for o in spec[ch]["max_offsets"])
         if need > A:
             raise ValueError(f"A={A} smaller than {ch} max window |offset| {need}")
     g = dict(bam=bam, ref=ref, A=A, frac=frac, min_passes=min_passes, seed=seed,
              block=block, ipd=spec["ipd"], pw=spec["pw"])
-    jobs = [(c, i) for i, c in enumerate(chroms)]
+    groups = _groups(chroms, ref, threads)
+    import tempfile
+    tmpdir = tempfile.mkdtemp(prefix="sitemodel_", dir=tmpdir)
+    log(f"{len(groups)} worker groups: {[[c for c, _ in grp] for grp in groups]}  tmp {tmpdir}")
 
     log(f"pass 1/2 over {len(chroms)} chromosomes (context means for winsorizing)")
-    with Pool(threads, initializer=_init, initargs=(g,)) as pool:
-        p1, stats1 = _reduce(pool, _pass1, jobs, log)
+    p1, stats1 = _run_phase(1, g, groups, threads, tmpdir, log)
     for ch in ("ipd", "pw"):
         c, s, q = p1[f"{ch}_c"], p1[f"{ch}_s"], p1[f"{ch}_q"]
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -306,9 +360,13 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 9, frac: float = 1.0,
         hi = np.where(thin, np.inf, m + winsor_k * sd)
         g[ch] = dict(g[ch], w_lo=lo, w_hi=hi)
 
+    del p1
     log("pass 2/2 (winsorized accumulation)")
-    with Pool(threads, initializer=_init, initargs=(g,)) as pool:
-        p2, stats2 = _reduce(pool, _pass2, jobs, log)
+    p2, stats2 = _run_phase(2, g, groups, threads, tmpdir, log)
+    try:
+        os.rmdir(tmpdir)
+    except OSError:
+        pass
 
     with np.errstate(invalid="ignore", divide="ignore"):
         x_bin = p2["ninv_s"] / p2["ninv_c"]
@@ -330,6 +388,13 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 9, frac: float = 1.0,
                "heldout_r2": heldout_window_r2(tr, te, sp["max_offsets"], w)}
               for w in sp["candidates"]]
         seen = int(p2[f"{ch}_seen"][0]); wz = int(p2[f"{ch}_winsorized"][0])
+        cg = cell_has_cg(sp["offsets"])
+        arrays[f"{ch}_has_cg"] = cg
+        model[ch + "_cg_cells"] = {
+            "n": int(cg.sum()),
+            "note": "contexts containing CG are excluded from training; their mu/kappa are "
+                    "borrowed by backoff from CG-free shorter contexts (level>0) and are NOT "
+                    "trained on their own context"}
         model[ch] = {"offsets": sp["offsets"], "max_offsets": sp["max_offsets"],
                      "drop_order": sp["drop_order"], "pass_law": {"a": a, "b": b},
                      "pooled_resid_var_by_bin": rb.tolist(),
@@ -342,6 +407,19 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 9, frac: float = 1.0,
         arrays.update({f"{ch}_mu": mu.astype(np.float32), f"{ch}_kappa": ka.astype(np.float32),
                        f"{ch}_level": lev.astype(np.int8), f"{ch}_count": cnt})
     return {"model": model, "arrays": arrays}
+
+
+def cell_has_cg(offsets: Sequence[int]) -> np.ndarray:
+    """Per cell: does the context contain a C at offset o and a G at o+1
+    (read orientation)? Only adjacent offsets that are both in the window count."""
+    offsets = list(offsets); k = len(offsets)
+    idx = np.arange(4 ** k, dtype=np.int64)
+    dig = [(idx // 4 ** (k - 1 - i)) % 4 for i in range(k)]
+    out = np.zeros(4 ** k, bool)
+    for i in range(k - 1):
+        if offsets[i + 1] == offsets[i] + 1:
+            out |= (dig[i] == 1) & (dig[i + 1] == 2)
+    return out
 
 
 def save(result: Dict, prefix: str, provenance: Dict) -> None:
@@ -365,7 +443,14 @@ class ExpectedModel:
             m = self.meta[ch]
             self.ch[ch] = dict(offsets=m["offsets"], a=m["pass_law"]["a"],
                                b=m["pass_law"]["b"], mu=z[f"{ch}_mu"],
-                               kappa=z[f"{ch}_kappa"])
+                               kappa=z[f"{ch}_kappa"], level=z[f"{ch}_level"],
+                               has_cg=(z[f"{ch}_has_cg"] if f"{ch}_has_cg" in z.files
+                                       else cell_has_cg(m["offsets"])))
+
+    def cells(self, ctx: np.ndarray, channel: str = "ipd", A: Optional[int] = None):
+        """Cell index of each observation's context for `channel`."""
+        A = self.A if A is None else A
+        return keys(ctx, A, self.ch[channel]["offsets"])
 
     def expected(self, ctx: np.ndarray, n: np.ndarray, channel: str = "ipd",
                  A: Optional[int] = None):
