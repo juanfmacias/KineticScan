@@ -3,7 +3,7 @@
 #SBATCH --partition=general
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
-#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/HG01081/logs/train_sitemodel.%j.out
+#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/logs/train_sitemodel.%j.out
 # Train the per-site expected-kinetics model (sitemodel) on an aligned HiFi BAM.
 # Usage: sbatch train_sitemodel.sbatch <aligned.bam> <ref.fa> <out_prefix> [extra args]
 set -euo pipefail

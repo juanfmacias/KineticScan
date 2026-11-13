@@ -3,7 +3,7 @@
 #SBATCH --partition=general
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
-#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/HG01081/logs/phase0_ctxwin.%j.out
+#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/logs/phase0_ctxwin.%j.out
 # Phase 0 context-window measurement for the per-site detector (Design_v0 §3).
 # Usage: sbatch phase0_context_window.sbatch <aligned.bam> <ref.fa> <out_dir> [extra args]
 set -euo pipefail

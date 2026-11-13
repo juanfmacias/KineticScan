@@ -16,7 +16,8 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, "src")
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))  # audit A16
 from kineticscan import pools as P  # noqa: E402
 from kineticscan import patches as _patches  # noqa: E402
 

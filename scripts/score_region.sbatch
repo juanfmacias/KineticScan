@@ -1,7 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=ks_score
-#SBATCH --partition=interactive
-#SBATCH --time=06:00:00
+#SBATCH --job-name=ks_score_region
+#SBATCH --partition=general
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=48G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/score_region.%j.out

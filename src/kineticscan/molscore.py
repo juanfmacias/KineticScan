@@ -51,6 +51,29 @@ from . import bhmerge as BHM
 from .score import EmpiricalNull, benjamini_hochberg
 
 
+def strand_z(model: M.ExpectedModel, o: Dict) -> Dict[str, np.ndarray]:
+    """Per-base quantities for ONE (read, strand) record of sitectx.iter_clean_obs,
+    computed exactly as the molecule track computes them (audit A14: diagnostics
+    used to copy this arithmetic):
+    - offset: the molecule-strand speed offset (v2), on uncensored observations;
+      pass the whole read (iter_clean_obs full_read=True, audit A1);
+    - y: log IPD minus the offset; mu, sd: expectation and expected SD;
+    - z, resid, z_pw;
+    - cg: the training CG rule (sitemodel.cg_mask, audit A3); n: passes per base."""
+    k = o["pos"].size
+    n = np.full(k, o["n"], float)
+    mu, var = model.expected(o["ctx"], n, "ipd")
+    mup, varp = model.expected(o["ctx"], n, "pw")
+    cens = o.get("censored")
+    unc = np.ones(k, bool) if cens is None else ~cens
+    off = model.molecule_offset(o["ctx"][unc], o["y_ipd"][unc], "ipd")
+    offp = model.molecule_offset(o["ctx"][unc], o["y_pw"][unc], "pw")
+    y = o["y_ipd"] - off
+    sd = np.sqrt(var)
+    return dict(n=n, mu=mu, sd=sd, y=y, resid=y - mu, z=(y - mu) / sd,
+                z_pw=(o["y_pw"] - offp - mup) / np.sqrt(varp), offset=off, cg=M.cg_mask(o["ctx"]))
+
+
 def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: int,
                  end: int, min_passes: int = 3, rcodes: Optional[np.ndarray] = None,
                  stats: Optional[Dict] = None) -> Dict[str, np.ndarray]:
@@ -68,17 +91,11 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         if not inr.any():
             continue
         k = o["pos"].size
-        n = np.full(k, o["n"], float)
-        mu, var = model.expected(o["ctx"], n, "ipd")
-        mup, varp = model.expected(o["ctx"], n, "pw")
+        sz = strand_z(model, o)
+        n, zz, cg, off = sz["n"], sz["z"], sz["cg"], sz["offset"]
         unc = ~o["censored"]                 # training saw no capped values
-        off = model.molecule_offset(o["ctx"][unc], o["y_ipd"][unc], "ipd")
-        offp = model.molecule_offset(o["ctx"][unc], o["y_pw"][unc], "pw")
-        r = o["y_ipd"] - off - mu
-        zz = r / np.sqrt(var)
-        cg = M.cg_mask(o["ctx"])
-        row = dict(pos=o["pos"], qpos=o["qpos"], z_ipd=zz, resid=r,
-                   z_pw=(o["y_pw"] - offp - mup) / np.sqrt(varp), censored=o["censored"], cg=cg)
+        row = dict(pos=o["pos"], qpos=o["qpos"], z_ipd=zz, resid=sz["resid"],
+                   z_pw=sz["z_pw"], censored=o["censored"], cg=cg)
         if model.tail is not None:
             ps = model.slow_p(o["ctx"], zz, n)
             p0 = model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n)
@@ -110,6 +127,28 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
     return out
 
 
+MIN_NULL_OBS = 200
+
+
+class _NoNull:
+    """Stand-in when a region is too small to fit the scaled-t null (audit A15)."""
+    center = scale = df = float("nan")
+
+    def two_sided_p(self, z):
+        return np.full(np.shape(z), np.nan)
+
+
+def empty_result(fdr: float, note: str) -> Dict:
+    """What score_region returns for a region with no clean observations (audit A15)."""
+    info = dict(n_obs=0, n_testable=0, n_cg=0, n_censored=0, n_censored_testable=0, hits=0,
+                hits_slow=0, hits_fast=0, hits_censored=0, tail_slow_gt4=0, tail_fast_lt4=0,
+                null_center=None, null_scale=None, null_df=None, fdr=fdr, note=note,
+                bh_scope="this call (region)", p_ecdf=BHM.p_ecdf(np.zeros(0)),
+                site_tests=0, site_hits=0, site_paused_total=0, site_expected_total=0.0,
+                site_p_ecdf=BHM.p_ecdf(np.zeros(0)))
+    return {"obs": {}, "info": info, "sites": None}
+
+
 def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
     """p, BH q; then the event typing columns for hits.
 
@@ -118,7 +157,9 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
     (v1): the symmetric scaled-t empirical null, two-sided (v0 behaviour)."""
     z = ob["z_ipd"]
     body = (~ob["cg"]) & (~ob["censored"]) & np.isfinite(z)
-    null = EmpiricalNull.fit(z[body])
+    # audit A15: the scaled-t null (v1 p, mirror diagnostics) needs a body to fit;
+    # tiny regions get no null instead of a crash (v2 p does not use it)
+    null = EmpiricalNull.fit(z[body]) if body.sum() >= MIN_NULL_OBS else _NoNull()
     # censored IPD (952-frame cap) is reported but NOT tested: training never saw
     # capped values, so the trained tail does not cover them (audit 2026-11-12)
     test = (~ob["cg"]) & np.isfinite(z) & (~ob["censored"])
@@ -193,7 +234,7 @@ def score_region(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         rcodes = S.encode_seq(fa.fetch(chrom, 0, fa.get_reference_length(chrom)))
     stats: Dict = {}
     ob = molecule_obs(bam, ref, model, chrom, start, end, min_passes, rcodes, stats)
-    res = finalize(ob, fdr)
+    res = finalize(ob, fdr) if ob else empty_result(fdr, "no clean observations in region")
     res["info"]["read_stats"] = stats
     res["rcodes"] = rcodes
     return res

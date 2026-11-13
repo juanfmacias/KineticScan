@@ -17,7 +17,8 @@ from collections import Counter
 
 import pysam
 
-sys.path.insert(0, "src")
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))  # audit A16
 from kineticscan.pools import complexity_class  # noqa: E402
 
 _COMP = str.maketrans("ACGTN", "TGCAN")

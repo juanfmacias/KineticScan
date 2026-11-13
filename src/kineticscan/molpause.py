@@ -99,6 +99,9 @@ def prior_from_halves(KA, EA, KB, EB):
     """Var(theta) from the cross-half covariance of ratios (returned as alpha = 1/Var
     for the record), and the within-molecule over-dispersion phi."""
     ok = (EA > 0) & (EB > 0)
+    if ok.sum() < 10:                    # audit A15: too little data for a prior
+        raise ValueError(f"molpause: only {int(ok.sum())} molecule-strands have both halves; "
+                         "use more or longer regions")
     m = (KA.sum() + KB.sum()) / (EA.sum() + EB.sum())
     rA, rB = KA[ok] / EA[ok] - m, KB[ok] / EB[ok] - m
     w = EA[ok] * EB[ok] / (EA[ok] + EB[ok])
@@ -154,6 +157,8 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     # beyond the last trusted point c -> 1 (the measured trend); from BAND[0] on
     # non-decreasing (a deeper tail cannot depend MORE on the molecule)
     c = raw.copy()
+    if not np.isfinite(c).any():         # audit A15: too few pause-band observations
+        raise ValueError("molpause: too few pause-band observations to fit c(t)")
     last = int(np.flatnonzero(np.isfinite(c)).max())
     c[last + 1:] = 1.0
     c = np.clip(c, 0, 1)
@@ -168,7 +173,17 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
                 t=T_GRID.tolist(), c=c.tolist(), c_raw=raw.tolist(), deciles=dec,
                 k_total=ktot, n_molecule_strands=len(groups), n_obs=int(zs.size),
                 theta_quantiles=np.quantile(K / np.maximum(E, 1e-9), [.05, .25, .5, .75, .95]).tolist())
+    # audit A18: the prior is centred at theta = 1 while its variance is measured
+    # around the observed mean ratio m. That is harmless while m is about 1 (the
+    # genome-wide tail defines 1); flag fits where the regions pause clearly more or
+    # less than the genome
+    meta["warnings"] = []
+    if abs(mean_ratio - 1.0) > 0.10:
+        meta["warnings"].append(f"mean pause ratio {mean_ratio:.3f} differs from 1 by more than 10%: "
+                                "the fit regions are not typical of the training genome")
     log(f"[molpause] var(theta) {1 / alpha:.3f} sigma {prior['sigma']:.3f} phi {phi:.3f} mean ratio {mean_ratio:.3f}  c(t) {np.round(c, 3).tolist()}")
+    for wmsg in meta["warnings"]:
+        log(f"[molpause] WARNING {wmsg}")
     return meta
 
 

@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ks_phase0
-#SBATCH --partition=interactive
-#SBATCH --time=01:00:00
+#SBATCH --partition=general
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/phase0_real.%j.out

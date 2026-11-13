@@ -1,10 +1,21 @@
 import sys, pathlib, tempfile, numpy as np
-sys.path.insert(0, "src"); sys.path.insert(0, "tests")
+import atexit, os, shutil
+_HERE = os.path.dirname(os.path.abspath(__file__))     # audit A16: works from any working directory
+sys.path[:0] = [os.path.join(_HERE, "..", "src"), os.path.join(_HERE, "..", "tests")]
+_SCRATCH = "/scratch/twlab/Juan/LongRead_Data/tmp"        # visible from compute nodes
+
+
+def _tmpdir():
+    """A scratch directory removed when the script exits (audit A16: they used to be left behind)."""
+    os.makedirs(_SCRATCH, exist_ok=True)
+    d = tempfile.mkdtemp(dir=_SCRATCH)
+    atexit.register(shutil.rmtree, d, True)
+    return pathlib.Path(d)
 from kineticscan import sitemodel as M, molscore as MS
 from synth_aligned import make_aligned_bam
 from test_sitescore import A, SPEC, mu_ipd, kappa, mu_pw
 for label, a, b, delta in (("test law", .4, .02, 2.5), ("Revio law", 1.17, .044, 1.0), ("Revio law", 1.17, .044, 2.0), ("Revio law", 1.17, .044, 3.0)):
-    tmp = pathlib.Path(tempfile.mkdtemp(dir="/scratch/twlab/Juan/LongRead_Data/tmp")); truth = []
+    tmp = _tmpdir(); truth = []
     bam, fa, rc = make_aligned_bam(tmp, A=A, mu_ipd=mu_ipd, kappa_ipd=kappa, a=a, b=b, mu_pw=mu_pw, n_reads=300, seed=31,
                                    site_effect_sd=0.05, mol_implant_rate=2e-4, mol_implant_delta=delta, truth_out=truth, pass_range=(3, 12))
     res = M.train(bam, fa, ["chrT"], A=A, min_passes=3, threads=1, block=2000, spec=SPEC, log=lambda *_: None)

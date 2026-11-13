@@ -122,14 +122,23 @@ def finalize(st: Dict[str, np.ndarray], model: M.ExpectedModel,
     # context is a property of the site, so the first observation gives it
     cg = st["cg"]
     testable = (~cg) & (st["depth"] >= min_depth)
+    # audit A15: tau^2 and the empirical null need enough sites to fit. A tiny region
+    # is scored (z with tau^2 = 0) but not tested, instead of crashing.
+    enough = int(testable.sum()) >= MIN_NULL_SITES
+    note = None if enough else f"fewer than {MIN_NULL_SITES} testable sites: no null fitted, nothing tested"
     if tau2 is None:
-        tau2 = estimate_tau2(st["d_ipd"][testable], st["v_samp"][testable])
+        tau2 = estimate_tau2(st["d_ipd"][testable], st["v_samp"][testable]) if enough else 0.0
     if tau2_pw is None:
-        tau2_pw = estimate_tau2(st["d_pw"][testable], st["v_samp_pw"][testable])
+        tau2_pw = estimate_tau2(st["d_pw"][testable], st["v_samp_pw"][testable]) if enough else 0.0
     z = st["d_ipd"] / np.sqrt(st["v_samp"] + tau2)
     zpw = st["d_pw"] / np.sqrt(st["v_samp_pw"] + tau2_pw)
-    null = EmpiricalNull.fit(z[testable])
-    p = np.full(z.size, np.nan); p[testable] = null.two_sided_p(z[testable])
+    p = np.full(z.size, np.nan)
+    if enough:
+        null = EmpiricalNull.fit(z[testable])
+        p[testable] = null.two_sided_p(z[testable])
+    else:
+        null = type("NoNull", (), dict(center=float("nan"), scale=float("nan"), df=float("nan")))()
+        testable = np.zeros(z.size, bool)
     q = benjamini_hochberg(p)
     st = dict(st, cg_context=cg, z_ipd=z, z_pw=zpw, p=p, q=q,
               ipd_ratio=np.exp(st["d_ipd"]))
@@ -140,8 +149,11 @@ def finalize(st: Dict[str, np.ndarray], model: M.ExpectedModel,
                 # audit A8: q is BH within this call. The sites TSV holds every site's p,
                 # so scripts/merge_bh.py pools regions exactly. Each region's p is
                 # calibrated to that region's own empirical null and tau^2.
-                bh_scope="this call (region)")
+                bh_scope="this call (region)", note=note)
     return {"sites": st, "info": info}
+
+
+MIN_NULL_SITES = 200
 
 
 _COMP = str.maketrans("ACGT", "TGCA")
@@ -177,7 +189,13 @@ def score_region(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         rcodes = S.encode_seq(fa.fetch(chrom, 0, fa.get_reference_length(chrom)))
     stats: Dict = {}
     st = site_stats(bam, ref, model, chrom, start, end, min_passes, rcodes, stats)
-    res = finalize(st, model, tau2, tau2_pw, min_depth)
+    if not st:                                    # audit A15: no clean observations at all
+        res = {"sites": None, "info": dict(n_sites=0, n_testable=0, n_cg_context=0, min_depth=min_depth,
+                                           tau2_ipd=None, tau2_pw=None, null_center=None, null_scale=None,
+                                           null_df=None, bh_scope="this call (region)",
+                                           note="no clean observations in region")}
+    else:
+        res = finalize(st, model, tau2, tau2_pw, min_depth)
     res["info"]["read_stats"] = stats
     res["rcodes"] = rcodes
     return res

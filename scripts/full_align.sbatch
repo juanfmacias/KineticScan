@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ks_fullalign
 #SBATCH --partition=general
-#SBATCH --time=24:00:00
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=96G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/full_align.%j.out

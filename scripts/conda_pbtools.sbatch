@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ks_conda
-#SBATCH --partition=interactive
-#SBATCH --time=02:00:00
+#SBATCH --partition=general
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/conda_pbtools.%j.out

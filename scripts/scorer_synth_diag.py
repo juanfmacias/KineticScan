@@ -1,12 +1,23 @@
 import sys, pathlib, tempfile
 import numpy as np
-sys.path.insert(0, "src"); sys.path.insert(0, "tests")
+import atexit, os, shutil
+_HERE = os.path.dirname(os.path.abspath(__file__))     # audit A16: works from any working directory
+sys.path[:0] = [os.path.join(_HERE, "..", "src"), os.path.join(_HERE, "..", "tests")]
+_SCRATCH = "/scratch/twlab/Juan/LongRead_Data/tmp"        # visible from compute nodes
+
+
+def _tmpdir():
+    """A scratch directory removed when the script exits (audit A16: they used to be left behind)."""
+    os.makedirs(_SCRATCH, exist_ok=True)
+    d = tempfile.mkdtemp(dir=_SCRATCH)
+    atexit.register(shutil.rmtree, d, True)
+    return pathlib.Path(d)
 import test_sitescore as T
 from kineticscan import sitemodel as M, sitescore as SC
 from synth_aligned import make_aligned_bam
 for label, nreads, a, b in (("50x, test pass law", 500, 0.4, 0.02), ("~6x, Revio-like pass law (a=1.17 b=0.052)", 60, 1.17, 0.052)):
   for delta in (0.4, 0.8, 1.5):
-    tmp = pathlib.Path(tempfile.mkdtemp())
+    tmp = _tmpdir()
     rng = np.random.default_rng(5)
     _, _, rc0 = make_aligned_bam(tmp, A=T.A, mu_ipd=T.mu_ipd, kappa_ipd=T.kappa, a=a, b=b, mu_pw=T.mu_pw, n_reads=2, seed=21)
     imp = sorted({(int(p), int(s)) for p, s in zip(rng.integers(5000, 35000, 400), rng.choice([-1, 1], 400)) if T._cg_free(rc0, int(p), int(s))})[:60]

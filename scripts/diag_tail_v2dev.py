@@ -1,8 +1,19 @@
 import sys, pathlib, tempfile, numpy as np, json
-sys.path.insert(0,"src"); sys.path.insert(0,"tests")
+import atexit, os, shutil
+_HERE = os.path.dirname(os.path.abspath(__file__))     # audit A16: works from any working directory
+sys.path[:0] = [os.path.join(_HERE, "..", "src"), os.path.join(_HERE, "..", "tests")]
+_SCRATCH = "/scratch/twlab/Juan/LongRead_Data/tmp"        # visible from compute nodes
+
+
+def _tmpdir():
+    """A scratch directory removed when the script exits (audit A16: they used to be left behind)."""
+    os.makedirs(_SCRATCH, exist_ok=True)
+    d = tempfile.mkdtemp(dir=_SCRATCH)
+    atexit.register(shutil.rmtree, d, True)
+    return pathlib.Path(d)
 import test_tailmodel as T
 from kineticscan import molscore as MS
-tmp=pathlib.Path(tempfile.mkdtemp(dir="/scratch/twlab/Juan/LongRead_Data"))
+tmp=_tmpdir()
 truth=[]
 bam,fa,rc,res,model=T._build(tmp,61,pause_mean=float(sys.argv[1]),mol_implant_rate=float(sys.argv[2]),mol_implant_delta=float(sys.argv[3]),truth_out=truth)
 t=res["model"]["tail"]; print(json.dumps({k:t[k] for k in ("window","survival_at","z_star","extrap_lambda","observed_vs_extrapolated","pass_factor")},default=float))

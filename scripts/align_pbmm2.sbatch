@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ks_align
-#SBATCH --partition=interactive
-#SBATCH --time=12:00:00
+#SBATCH --partition=general
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=64G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/align_pbmm2.%j.out

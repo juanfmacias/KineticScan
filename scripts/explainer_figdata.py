@@ -16,28 +16,33 @@ import argparse, json, os, sys, gzip
 import numpy as np
 from scipy.stats import norm
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from kineticscan import sitectx as S, sitemodel as M  # noqa: E402
+from kineticscan import sitectx as S, sitemodel as M, molscore as MS  # noqa: E402
 import pysam
 
 
 def collect(bam, ref, model, chrom, start, end, rc, want=None):
-    cols = {k: [] for k in ("mol", "pos", "strand", "n", "y", "mu", "sd", "z", "cg", "pi0", "zp")}
+    cols = {k: [] for k in ("mol", "pos", "strand", "n", "y", "mu", "sd", "z", "cg", "pi0", "zp", "p_slow")}
     names = {}
+    # audit A14/A1: the library's per-strand arithmetic (molscore.strand_z) on whole reads;
+    # only positions inside [start, end) are kept
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=3,
-                              start_in_region=False, rcodes=rc, keep_censored=False):
+                              start_in_region=False, rcodes=rc, keep_censored=False, full_read=True):
         if want and o["qname"] not in want:
             continue
-        k = o["pos"].size; n = np.full(k, o["n"], float)
-        mu, var = model.expected(o["ctx"], n, "ipd"); mup, varp = model.expected(o["ctx"], n, "pw")
-        off = model.molecule_offset(o["ctx"], o["y_ipd"], "ipd")
-        offp = model.molecule_offset(o["ctx"], o["y_pw"], "pw")
-        y = o["y_ipd"] - off
+        inr = o["in_region"]
+        if not inr.any():
+            continue
+        sz = MS.strand_z(model, o)
+        k = int(inr.sum()); ctx = o["ctx"][inr]; n = sz["n"][inr]
         mi = names.setdefault(o["qname"], len(names))
-        cols["mol"].append(np.full(k, mi)); cols["pos"].append(o["pos"]); cols["strand"].append(np.full(k, o["strand"]))
-        cols["n"].append(n); cols["y"].append(y); cols["mu"].append(mu); cols["sd"].append(np.sqrt(var))
-        cols["z"].append((y - mu) / np.sqrt(var)); cols["zp"].append((o["y_pw"] - offp - mup) / np.sqrt(varp))
-        cols["cg"].append(model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")])
-        cols["pi0"].append(model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n) if model.tail else np.full(k, np.nan))
+        cols["mol"].append(np.full(k, mi)); cols["pos"].append(o["pos"][inr]); cols["strand"].append(np.full(k, o["strand"]))
+        cols["n"].append(n); cols["y"].append(sz["y"][inr]); cols["mu"].append(sz["mu"][inr]); cols["sd"].append(sz["sd"][inr])
+        cols["z"].append(sz["z"][inr]); cols["zp"].append(sz["z_pw"][inr]); cols["cg"].append(sz["cg"][inr])
+        # population pause-tail p (sitemodel.slow_p; no per-strand correction), as in the figures
+        cols["pi0"].append(model.slow_p(ctx, np.full(k, M.TAIL_T0), n) if model.tail else np.full(k, np.nan))
+        cols["p_slow"].append(model.slow_p(ctx, sz["z"][inr], n) if model.tail else np.full(k, np.nan))
+    if not names:
+        raise SystemExit(f"no clean observations in {chrom}:{start}-{end}")   # audit A15
     out = {k: np.concatenate(v) for k, v in cols.items()}
     out["names"] = {v: k for k, v in names.items()}
     return out
@@ -78,7 +83,10 @@ def main():
     # --- trace: the slow-segment molecule and other molecules on the same strand
     tc, tr = a.trace.split(":"); ts, te = map(int, tr.split("-"))
     d = collect(a.bam, a.ref, m2, tc, ts, te, rc)
-    mi = [k for k, v in d["names"].items() if v == a.trace_read][0]
+    hits = [k for k, v in d["names"].items() if v == a.trace_read]
+    if not hits:                                   # audit A15
+        raise SystemExit(f"--trace-read {a.trace_read} has no clean observations in {a.trace}")
+    mi = hits[0]
     sel = d["mol"] == mi
     strand = a.trace_strand; sel &= d["strand"] == strand
     sel &= (d["pos"] >= ts) & (d["pos"] < te)
@@ -90,7 +98,10 @@ def main():
     # another molecule, same strand, covering the most of the window
     cand = [(int(((d["mol"] == m) & (d["strand"] == strand) & (d["pos"] >= ts) & (d["pos"] < te)).sum()), m)
             for m in np.unique(d["mol"]) if m != mi]
-    cand.sort(reverse=True); m_o = cand[0][1]
+    cand.sort(reverse=True)
+    if not cand or cand[0][0] == 0:                # audit A15
+        raise SystemExit(f"no second molecule on strand {strand} in {a.trace} to compare with")
+    m_o = cand[0][1]
     s2 = (d["mol"] == m_o) & (d["strand"] == strand) & (d["pos"] >= ts) & (d["pos"] < te)
     o2 = np.argsort(d["pos"][s2])
     T["other"] = dict(read=d["names"][m_o], passes=int(d["n"][s2][0]),
@@ -135,33 +146,28 @@ def main():
                      gauss=[float(norm.sf(x)) for x in t],
                      v1_slow=[float(np.mean(D["v1"]["z"][~D["v1"]["cg"]] >= x)) for x in t],
                      v1_fast=[float(np.mean(D["v1"]["z"][~D["v1"]["cg"]] <= -x)) for x in t])
-    tl = m2.tail; meta = tl["meta"]
-    jst = int(round((meta["z_star"] - M.Z_LO) / M.DZ)); S0 = tl["S"]
-    def Smodel(x):
-        j = int(np.floor((x - M.Z_LO) / M.DZ))
-        return float(S0[j]) if x <= meta["z_star"] else float(S0[jst] * np.exp(-meta["extrap_lambda"] * (x - meta["z_star"])))
-    F["tail"]["model_genome"] = [Smodel(x) for x in t]
+    meta = m2.tail["meta"]
+    # audit A14: the library's genome-wide survival and per-observation p, not a copy
+    F["tail"]["model_genome"] = m2.tail_survival(t).tolist()
     F["tail"]["z_star"] = meta["z_star"]; F["tail"]["genome_obs_vs_extrap"] = meta["observed_vs_extrapolated"]
-    # calibration of per-molecule p (pause-tail p = slow_p at the observed z)
-    # recompute p for CG-free obs from pi0 scaling: p = S(z) f rho; pi0 = S(4) f rho
-    S4 = Smodel(4.0)
-    Sg = np.array([Smodel(x) for x in np.arange(-20, 30.001, 0.05)])
-    j = np.clip(np.floor((np.clip(zz, -20, 30) + 20) / 0.05).astype(int), 0, Sg.size - 1)
-    zst = meta["z_star"]
-    Sz = np.where(zz > zst, S0[jst] * np.exp(-meta["extrap_lambda"] * (zz - zst)), Sg[j])
-    p = np.minimum(Sz * d["pi0"][free] / S4, 1.0)
+    # calibration of per-molecule p: sitemodel.slow_p at the observed z (population pause tail)
+    p = d["p_slow"][free]
     xs = np.logspace(-6, 0, 25)
     F["calib"] = dict(x=xs.tolist(), frac=[float(np.mean(p <= x)) for x in xs], n=int(p.size),
                       min_p=float(p.min()), bh_first=float(0.05 / p.size))
     # site z quantiles vs normal (depth >= 3, CG-free)
     sz = []
+    H = None
     with gzip.open(a.sites, "rt") as fh:
         for line in fh:
-            if line[0] == "#":
+            if line.startswith("##"):
+                continue
+            if line.startswith("#"):         # audit A14: columns by name, not by position
+                H = {c: i for i, c in enumerate(line[1:].rstrip("\n").split("\t"))}
                 continue
             f = line.rstrip("\n").split("\t")
-            if f[6] == "0" and int(f[7]) >= 3 and f[11] != "nan":
-                sz.append(float(f[11]))
+            if f[H["cg_context"]] == "0" and int(f[H["depth"]]) >= 3 and f[H["z_ipd"]] != "nan":
+                sz.append(float(f[H["z_ipd"]]))
     sz = np.array(sz); pr = np.concatenate([[1e-5, 1e-4, 1e-3], np.linspace(.01, .99, 99), [.999, .9999, .99999]])
     F["site_qq"] = dict(theory=norm.ppf(pr).tolist(), obs=np.quantile(sz, pr).tolist(), n=int(sz.size))
     # rho: observed fraction z>=4 vs predicted, by predicted decile

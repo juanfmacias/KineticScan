@@ -18,7 +18,7 @@ import argparse, json, os, sys
 import numpy as np
 import pysam
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from kineticscan import sitectx as S, sitemodel as M  # noqa: E402
+from kineticscan import sitectx as S, sitemodel as M, molscore as MS  # noqa: E402
 
 BLOCK = 100_000
 LO, HI = 4.0, 8.0
@@ -34,16 +34,17 @@ def eb_alpha(K, E):
 def region_obs(bam, ref, model, chrom, start, end, rc):
     cols = {k: [] for k in ("ms", "pos", "n", "z", "p", "e_band", "offset")}
     names = {}
+    # audit A14/A1/A3: the library's per-strand arithmetic (molscore.strand_z) on whole
+    # reads, the training CG rule, and only positions inside [start, end)
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=3,
-                              start_in_region=False, rcodes=rc, keep_censored=False):
-        cg = model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")]
-        keep = ~cg
+                              start_in_region=False, rcodes=rc, keep_censored=False, full_read=True):
+        sz = MS.strand_z(model, o)
+        keep = (~sz["cg"]) & o["in_region"]
         if keep.sum() < 20:
             continue
-        ctx = o["ctx"][keep]; k = int(keep.sum()); n = np.full(k, o["n"], float)
-        mu, var = model.expected(ctx, n, "ipd")
-        off = model.molecule_offset(o["ctx"], o["y_ipd"], "ipd")
-        z = (o["y_ipd"][keep] - off - mu) / np.sqrt(var)
+        ctx = o["ctx"][keep]; k = int(keep.sum()); n = sz["n"][keep]
+        off = sz["offset"]
+        z = sz["z"][keep]
         ms = names.setdefault((o["qname"], o["strand"]), len(names))
         cols["ms"].append(np.full(k, ms)); cols["pos"].append(o["pos"][keep]); cols["n"].append(n)
         cols["z"].append(z); cols["p"].append(model.slow_p(ctx, z, n))
@@ -69,7 +70,7 @@ def main():
     ap.add_argument("--regions", required=True, help="comma list chr:start-end")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
-    model = M.ExpectedModel(a.model)
+    model = M.ExpectedModel(a.model, molpause=False)   # population tail only, as in the ELN entry
     xs = np.logspace(-5, -1, 17)
     calib_rows, ms_rows, blk_rows, summ = [], [], [], {}
     keep_d = []

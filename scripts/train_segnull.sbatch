@@ -3,7 +3,7 @@
 #SBATCH --partition=general
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
-#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/HG01081/logs/train_segnull.%j.out
+#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/logs/train_segnull.%j.out
 # Genome-wide background of the slow-segment statistic for a trained v2 sitemodel.
 # Usage: sbatch train_segnull.sbatch <aligned.bam> <ref.fa> <model_prefix> [extra args]
 set -euo pipefail

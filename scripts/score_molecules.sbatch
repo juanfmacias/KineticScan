@@ -3,7 +3,7 @@
 #SBATCH --partition=general
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=48G
-#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/HG01081/logs/score_molecules.%j.out
+#SBATCH --output=/scratch/twlab/Juan/LongRead_Data/logs/score_molecules.%j.out
 # Per-molecule scoring of a region against a sitemodel. Usage:
 #   sbatch score_molecules.sbatch <aligned.bam> <ref.fa> <model_prefix> <chrom:start-end> <out_prefix>
 set -euo pipefail

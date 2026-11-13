@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ks_mmml
-#SBATCH --partition=interactive
-#SBATCH --time=03:00:00
+#SBATCH --partition=general
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/mmml_control_real.%j.out

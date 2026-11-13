@@ -40,9 +40,17 @@ def main():
         res = {}
         for tag, m in (("before", m_off), ("after", m_on)):
             ob = MS.molecule_obs(a.bam, a.ref, m, chrom, s, e, rcodes=rc)
-            res[tag] = MS.finalize(ob)
+            res[tag] = MS.finalize(ob) if ob else None
+        if res["after"] is None:                  # audit A15: a region with no clean data
+            summ[reg] = dict(note="no clean observations in region")
+            print(reg, json.dumps(summ[reg]), flush=True)
+            continue
         ob_on = res["after"]["obs"]
         test = (~ob_on["cg"]) & np.isfinite(ob_on["z_ipd"]) & (~ob_on["censored"])
+        if test.sum() < 30:
+            summ[reg] = dict(note=f"only {int(test.sum())} testable observations; skipped")
+            print(reg, json.dumps(summ[reg]), flush=True)
+            continue
         th = ob_on["theta"][test]
         cuts = np.quantile(th, [1 / 3, 2 / 3]); grp = np.digitize(th, cuts)
         names = ("quiet third", "middle third", "pause-prone third")

@@ -312,7 +312,9 @@ def greedy_window(ctx: np.ndarray, y: np.ndarray, train: np.ndarray, A: int,
 
 def split_by_block(pos: np.ndarray, block: int = 100_000, seed: int = 0) -> np.ndarray:
     """Train/test split by reference block so one site never sits on both
-    sides (its molecules share a true value). Returns train mask."""
+    sides (its molecules share a true value). Returns train mask.
+    With seed=0 this is the parity of the block index: alternating blocks, not a
+    random split (2654435761 is odd; audit A18)."""
     b = pos // block
     h = (b * 2654435761 + seed) % 2**32
     return (h % 2) == 0

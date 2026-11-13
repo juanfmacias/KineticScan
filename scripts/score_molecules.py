@@ -37,6 +37,22 @@ def main():
                                     compatibility=compat, **M.model_provenance(model)))   # audit A4
     res = MS.score_region(a.bam, a.ref, model, chrom, start, end, a.min_passes, a.fdr)
     o, info, rc = res["obs"], res["info"], res["rcodes"]
+    if not o or not np.isfinite(o["p"]).any():
+        # audit A15: no testable observations. Write empty outputs with the reason
+        # instead of crashing on empty arrays
+        info.setdefault("note", "no testable observations in region")
+        for suffix, cols in ((".molevents.tsv.gz", "chrom\tpos\tread_strand\ttemplate_strand\tread_base\tcontext\t"
+                              "molecule\tqpos\tpasses\tz_ipd\tz_pw\tcensored\tcg\tp\tq\thit\tother_strand_z\t"
+                              "site_depth\tsite_hits"),
+                             (".sitepause.tsv.gz", "chrom\tpos\tread_strand\tdepth\tn_paused\texpected\tp\tq")):
+            with gzip.open(a.out + suffix, "wt") as fh:
+                fh.write(f"## kineticscan molscore region={a.region} model={a.model}\n")
+                fh.write(f"## provenance={json.dumps(prov, default=str)}\n## note: {info['note']}\n")
+                fh.write("#" + cols + "\n")
+        info["n_written"] = 0
+        S.write_json(dict(info=info, provenance=prov), a.out + ".json")
+        print(json.dumps(info, indent=1, default=str))
+        return
     z, hit, test = o["z_ipd"], o["hit"], np.isfinite(o["p"])
     slow = hit & (z > 0)
     d = {}

@@ -12,7 +12,8 @@ whatever the BAM size.
 - backoff  : thin contexts borrow from a shorter context, dropping offsets in a
              measured order (least informative first; Phase0 greedy order)
 
-Two passes over the BAM. Pass 1 gives per-context mean/sd. Pass 2 drops
+Two passes over the BAM for v0/v1; v2 adds molecule normalization in pass 2 and
+a third pass, the pause tail (see "v2" below). Pass 1 gives per-context mean/sd. Pass 2 drops
 observations more than `winsor_k` sd from their context mean (the sparse
 modified/damaged tail must not set the baseline it is measured against) and
 accumulates (a) per-context x pass-bin sums at the model window, and (b)
@@ -141,7 +142,10 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
         buf["nb"].append(np.full(npos, pass_bin(o["n"]), np.int64))
         buf["ninv"].append(np.full(npos, 1.0 / o["n"]))
         blk = o["pos"][m] // g["block"] + chrom_idx * 10**6
-        buf["half"].append(((blk * 2654435761) % 2**32) % 2 == 0)   # True = train
+        # True = train. NOT a random split: 2654435761 is odd and chrom_idx*10**6 is
+        # even, so this is the parity of the block index, alternating 100-kb blocks
+        # (audit A18). Kept as is: changing it would change every trained model.
+        buf["half"].append(((blk * 2654435761) % 2**32) % 2 == 0)
         nbuf += npos
         if nbuf >= flush_at:
             yield {k: np.concatenate(v) for k, v in buf.items()}
@@ -354,7 +358,14 @@ def _survival(h):
 
 
 def fit_tail(p3, mc, offsets, candidates, log=print, min_tail=50):
-    """The pause-tail model (module docstring, v2). Returns (arrays, meta)."""
+    """The pause-tail model (module docstring, v2). Returns (arrays, meta).
+
+    Known approximations (audit A18; left as is, since changing them means a retrain):
+    - Each context's expected exceedance count uses the winsorized pass-2 counts
+      (mc), rescaled globally. Winsorizing removes more of the tail in heavy-tailed
+      cells, so their rho is biased slightly upward, i.e. their p slightly
+      conservative.
+    - The window-selection likelihood ignores the pass factor f_b."""
     hist = p3["hist"]
     pooled = hist.sum(0)
     S = _survival(pooled)
@@ -757,7 +768,23 @@ class ExpectedModel:
     def slow_p(self, ctx: np.ndarray, z: np.ndarray, n: np.ndarray) -> np.ndarray:
         """P(Z >= z | context, passes) under the pause-tail model:
         S(z) * f_b * rho_c, capped at 1. S is a step function on the DZ grid
-        (conservative), extrapolated exponentially beyond z_star."""
+        (conservative), extrapolated exponentially beyond z_star.
+
+        Valid as a survival probability in the slow tail, where it is used for calls.
+        rho_c and f_b were fitted at T0 = 4 SD, so for z well below T0 the product is
+        not a calibrated P(Z >= z): for example rho = 0.3 gives p of about 0.3 at
+        z = -3 (audit, reviewer finding 5). BH rejections are unaffected, since only
+        small p matters. Calibration checks should use x <= 1e-2."""
+        t = self.tail
+        Sz = self.tail_survival(z)
+        nb = np.clip(np.searchsorted(PASS_EDGES, np.asarray(n), side="right") - 1, 0, NB - 1)
+        rho = t["rho"][keys(ctx, self.A, t["window"])]
+        return np.minimum(Sz * t["f"][nb] * rho, 1.0)
+
+    def tail_survival(self, z: np.ndarray) -> np.ndarray:
+        """The genome-wide pooled slow survival S(z), before the context and pass
+        scaling: a step function on the DZ grid up to z_star, extrapolated
+        exponentially beyond it. slow_p uses it; figures should too (audit A14)."""
         t = self.tail
         if t is None:
             raise ValueError("model has no pause-tail model (train with spec v2)")
@@ -766,8 +793,4 @@ class ExpectedModel:
         Sz = t["S"][j]
         zst, lam = t["meta"]["z_star"], t["meta"]["extrap_lambda"]
         jst = int(round((zst - Z_LO) / DZ))
-        far = z > zst
-        Sz = np.where(far, t["S"][jst] * np.exp(-lam * (z - zst)), Sz)
-        nb = np.clip(np.searchsorted(PASS_EDGES, np.asarray(n), side="right") - 1, 0, NB - 1)
-        rho = t["rho"][keys(ctx, self.A, t["window"])]
-        return np.minimum(Sz * t["f"][nb] * rho, 1.0)
+        return np.where(z > zst, t["S"][jst] * np.exp(-lam * (z - zst)), Sz)

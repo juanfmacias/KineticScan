@@ -24,7 +24,7 @@ from collections import defaultdict
 import numpy as np
 import pysam
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from kineticscan import sitectx as S, sitemodel as M, molpause as MP  # noqa: E402
+from kineticscan import sitectx as S, sitemodel as M, molpause as MP, molscore as MS  # noqa: E402
 
 OFFS = list(range(-3, 4))
 MIN_OVL = 2000
@@ -34,16 +34,17 @@ WIN = 1000
 
 def strand_records(bam, ref, model, prior, chrom, start, end, rc, rqmap):
     A = model.A
+    # audit A14/A1/A3: the library's per-strand arithmetic (molscore.strand_z) on whole
+    # reads, the training CG rule, and only positions inside [start, end)
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=A, min_passes=3,
-                              start_in_region=False, rcodes=rc, keep_censored=False):
-        cg = model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")]
-        keep = ~cg
+                              start_in_region=False, rcodes=rc, keep_censored=False, full_read=True):
+        sz = MS.strand_z(model, o)
+        keep = (~sz["cg"]) & o["in_region"]
         if keep.sum() < 200:
             continue
-        ctx = o["ctx"][keep]; k = int(keep.sum()); n = np.full(k, o["n"], float)
-        mu, var = model.expected(ctx, n, "ipd")
-        off = model.molecule_offset(o["ctx"], o["y_ipd"], "ipd")
-        z = (o["y_ipd"][keep] - off - mu) / np.sqrt(var)
+        ctx = o["ctx"][keep]; n = sz["n"][keep]
+        off = sz["offset"]
+        z = sz["z"][keep]
         ok = np.isfinite(z)
         ctx, z, n = ctx[ok], z[ok], n[ok]
         pos = o["pos"][keep][ok]; qpos = o["qpos"][keep][ok]

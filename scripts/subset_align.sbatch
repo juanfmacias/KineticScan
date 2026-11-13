@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ks_subalign
-#SBATCH --partition=interactive
-#SBATCH --time=15:00:00
+#SBATCH --partition=general
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=80G
 #SBATCH --output=/scratch/twlab/Juan/KineticScan_data/logs/subset_align.%j.out

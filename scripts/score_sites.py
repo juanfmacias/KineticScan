@@ -42,6 +42,26 @@ def main():
                                      **M.model_provenance(model)))            # audit A4
     res = SC.score_region(a.bam, a.ref, model, chrom, start, end, a.min_passes, a.min_depth)
     s, info = res["sites"], res["info"]
+    if s is None or not np.isfinite(s["p"]).any():
+        # audit A15: nothing testable (no reads, or too few sites for a null). Write the
+        # outputs anyway, with the reason, instead of crashing
+        path = a.out + ".sites.tsv.gz"
+        if s is None:
+            import gzip
+            with gzip.open(path, "wt") as fh:
+                fh.write(f"## kineticscan sitescore  region={a.region}  model={a.model}\n")
+                fh.write(f"## provenance={json.dumps(prov, default=str)}\n## note: {info.get('note')}\n")
+                fh.write("#chrom\tpos\tread_strand\ttemplate_strand\tread_base\tcontext\tcg_context\t"
+                         "depth\tmean_passes\tipd_ratio\td_ipd\tz_ipd\tp\tq\tz_pw\tq_het\n")
+            info["n_written"] = 0
+        else:
+            info["n_written"] = SC.write_sites(res, chrom, res["rcodes"], model, path,
+                                               [f"kineticscan sitescore  region={a.region}  model={a.model}",
+                                                f"provenance={json.dumps(prov, default=str)}",
+                                                f"note: {info.get('note')}"])
+        S.write_json(dict(info=info, provenance=prov), a.out + ".json")
+        print(json.dumps(info, indent=1, default=str))
+        return
     test = np.isfinite(s["p"])
     hit = test & (s["q"] <= 0.05)
 
