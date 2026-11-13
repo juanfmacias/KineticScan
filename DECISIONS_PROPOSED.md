@@ -58,4 +58,4 @@ Evidence: Audit_2026-11-12_AlignedTrack.
   - d under-reads methylation in dense CpG runs (neighbour-CpG flanks).
   - It does not fix the regional term in plain z. That stays an open background-model problem (it affects
     damage and modification calls in GC/CpG-rich DNA).
-- **Status:** awaiting Juan.
+- **Status:** **ACCEPTED** by Juan, 2026-11-13 ("Yes, adopt P7"). Moved into DECISIONS.md as #11.

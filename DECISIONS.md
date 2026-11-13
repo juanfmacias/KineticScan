@@ -69,3 +69,18 @@ single-strand (`fwd`/`rev`) = damage-like (most lesions are single-strand);
 both-strand same-sign (`sym`) = modification-like (e.g. symmetric 5mCpG). This is
 the kinetic analogue of a strand-bias filter and the main typing axis available
 from consensus-only data.
+
+### 11. CpG gate statistic is the local contrast, not the raw anchor z (refines #7; accepted by Juan 2026-11-13)
+- **Proposal:** SPEC §11.3 tests d = mean z at offsets {0, +2} − mean z at ±3..±6 (same molecule, same CpG),
+  bulk − island, 6-mer matched. Its criteria are L1–L4 of
+  `Analysis/LongRead/KineticScan/CpG_Control_LocalContrast_HG01081_s4.md` §0.
+- **Evidence:**
+  - The raw anchor statistic fails (chr20, chr19 + chr22) because of a regional slowing in islands that is
+    unrelated to methylation (D1: +0.24 z among unmethylated molecules).
+  - The local statistic passes all four criteria on chromosomes not looked at before the pre-registration
+    (d814723).
+- **Cost:**
+  - d under-reads methylation in dense CpG runs (neighbour-CpG flanks).
+  - It does not fix the regional term in plain z. That stays an open background-model problem (it affects
+    damage and modification calls in GC/CpG-rich DNA).
+- The unaligned (uBAM) control has not been re-run with d. Its June result used the old statistic.

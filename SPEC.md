@@ -280,9 +280,9 @@ non-CpG signal. Caveat to document: Revio's model is itself kinetics-based, so
 this is consistency-conditioning, not an independent truth.
 
 ### 7.4 CpG positive control (validation, §11.3)
-Stratify CpG sites by local `O/E` and test the expected **bulk > island** IPD
-shift (methylated bulk vs. unmethylated islands), using the offset-by-one
-two-strand structure (§2.4). This both validates the detector and measures the
+Stratify CpG sites by local `O/E` and test the expected **bulk > island**
+shift (methylated bulk vs. unmethylated islands) in the local contrast d (§11.3),
+using the offset-by-one two-strand structure (§2.4). This both validates the detector and measures the
 floor (§8).
 
 ---
@@ -359,15 +359,18 @@ A large systematic difference means `ri/rp` orientation is wrong — fix before
 proceeding.
 
 ### 11.3 CpG positive control (MUST pass on real data)
-On real reads, the CpG control (§7.4) must show:
-- bulk mean z > island mean z (`Δ > 0`, correct direction),
-- Welch `p` < 1e-3,
-- O/E-binned mean z **monotonically decreasing** across the island threshold
-  (~0.6),
-- fwd/rev concordance `r` > 0 (symmetric 5mCpG).
-Report `Δ` in IPD-fold as the detection floor. If the control fails, the
-detector is not trustworthy on this data — investigate (depth, decode,
-orientation, prep) before reporting any damage calls.
+The test statistic is the **local contrast** (DECISIONS #11, 2026-11-13). For one molecule-strand at one CpG,
+`d = mean z at offsets {0, +2} − mean z at offsets ±3..±6`. Offsets run in read direction from the anchor (§2.4).
+An observation needs both core offsets and ≥ 4 of the 8 flank offsets. Offsets ±1 and −2 are excluded. Every
+contrast is matched on the CpG's 6-mer. On real reads the control (§7.4) must show all of:
+- `Δd` = mean d, bulk − island, > 0 with `p` < 1e-3, both read strands pooled;
+- the same on **each read strand separately**;
+- O/E-binned mean d **decreasing** (Spearman ρ < 0 over 8 bins);
+- '+' vs '−' read-strand concordance of per-site mean d, `r` > 0.
+Report `Δd` in IPD-fold (the same contrast on residual log IPD) as the detection floor. The raw anchor z is
+still reported, but it does not gate: it carries a regional term in CpG/GC-dense DNA that is unrelated to
+methylation (CpG_Control_LocalContrast_HG01081_s4, D1). If the control fails, the detector is not trustworthy on
+this data. Investigate (depth, decode, orientation, prep) before reporting any damage calls.
 
 ### 11.4 Calibration check
 On CpG-masked, presumed-normal positions, the null `z` distribution after
