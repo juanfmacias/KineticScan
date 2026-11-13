@@ -133,3 +133,24 @@ def test_A13_verify_downloads_records_sha256(tmp_path):
     (d / "SHA256SUMS.txt").write_text("")
     r3 = subprocess.run(["bash", script, str(man), str(d)], capture_output=True, text=True)
     assert r3.returncode == 1 and "SIZE MISMATCH" in r3.stdout
+
+
+# ---- CpG control (aligned): runs end to end; the matched contrast recovers a planted shift
+def test_cpg_control_runs_and_matched_delta_recovers_shift(v2, tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cpgc", os.path.join(ROOT, "scripts", "cpg_control_aligned.py"))
+    cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+    st = cc.region_stats(v2["bam"], v2["fa"], v2["model"], "chrT", 10_000, 20_000)
+    assert st["n_obs"] > 0 and st["A"][0].sum() > 0            # CpG anchors were found
+    np.savez_compressed(str(tmp_path / "t.npz"), **st, provenance="{}")
+    res = cc.aggregate([str(tmp_path / "t.npz")])
+    assert "test1_island_vs_bulk" in res and len(res["profile"]) == 2 * cc.NK
+    # matched delta on constructed sums: group 1 shifted by +0.3 in every context
+    rng = np.random.default_rng(0)
+    def sums(shift):
+        out = np.zeros((5, 10))
+        for c in range(10):
+            z = rng.normal(shift + 0.1 * c, 1, 500); out[:, c] = [z.size, z.sum(), (z * z).sum(), z.sum(), (z * z).sum()]
+        return out
+    d = cc._matched_delta(sums(0.3), sums(0.0))
+    assert abs(d["delta"] - 0.3) < 0.05 and d["p"] < 1e-6
