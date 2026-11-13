@@ -154,3 +154,45 @@ def test_cpg_control_runs_and_matched_delta_recovers_shift(v2, tmp_path):
         return out
     d = cc._matched_delta(sums(0.3), sums(0.0))
     assert abs(d["delta"] - 0.3) < 0.05 and d["p"] < 1e-6
+
+
+# ---- CpG local contrast (pre-registered CpG_Control_LocalContrast_HG01081_s4.md): broad shifts cancel,
+# a planted slowing at offsets 0 and +2 survives, and the read-direction orientation is right on both strands
+def _cc():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cpgc", os.path.join(ROOT, "scripts", "cpg_control_aligned.py"))
+    cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+    return cc
+
+
+def test_cpg_local_contrast_cancels_broad_shift_keeps_core():
+    cc = _cc()
+    c = np.array([100, 200]); pmin = 0
+    for si in (0, 1):
+        a = c + 1 if si == 0 else c
+        sgn = 1 if si == 0 else -1
+        Z = np.full(400, 0.7)                                   # broad offset only
+        ok, dz, dr, az, _ = cc.local_contrast(Z, Z.copy(), pmin, c, si)
+        assert ok.all() and np.allclose(dz, 0)
+        for k in (0, 2):                                        # core bump in read direction
+            Z[a + sgn * k] += 1.0
+        Z[a + sgn * 1] += 5.0; Z[a - sgn * 2] += 5.0            # excluded offsets must not matter
+        ok, dz, _, az, _ = cc.local_contrast(Z, Z.copy(), pmin, c, si)
+        assert np.allclose(dz, 1.0) and np.allclose(az, 1.7)
+        Z2 = Z.copy(); Z2[a + sgn * 2] = np.nan                 # missing core -> not ok
+        assert not cc.local_contrast(Z2, Z2.copy(), pmin, c, si)[0].any()
+        Z3 = Z.copy()
+        for k in (3, 4, 5, 6, -3):
+            Z3[a + sgn * k] = np.nan                            # 3 flanks left < 4 -> not ok
+        assert not cc.local_contrast(Z3, Z3.copy(), pmin, c, si)[0].any()
+
+
+def test_cpg_local_aggregate_runs(v2, tmp_path):
+    cc = _cc()
+    st = cc.region_stats(v2["bam"], v2["fa"], v2["model"], "chrT", 10_000, 20_000)
+    assert st["n_d"] > 0 and st["D"][0].sum() == st["n_d"]
+    f = str(tmp_path / "t.npz"); np.savez_compressed(f, **st, provenance="{}")
+    loc = cc.aggregate_local([f, f])
+    assert loc["n_local_obs"] == 2 * st["n_d"]
+    assert set(loc["gate"]["criteria"]) == {"L1_delta_positive_p_lt_1e3", "L2_both_strands_positive_p_lt_1e3",
+                                            "L3_oe_trend_decreasing", "L4_concordance_positive"}
