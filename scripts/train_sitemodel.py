@@ -39,6 +39,8 @@ def main():
     ap.add_argument("--min-count", type=int, default=50)
     ap.add_argument("--winsor-k", type=float, default=4.0)
     ap.add_argument("--frac", type=float, default=1.0)
+    ap.add_argument("--context", choices=("reference", "read"), default="reference",
+                    help="where ctx comes from: the reference (default) or the read SEQ (strip/regenerate)")
     a = ap.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(a.out_prefix)), exist_ok=True)
     spec = M.SPECS[a.spec]
@@ -50,7 +52,8 @@ def main():
     res = M.train(a.bam, a.ref, a.chroms.split(","), A=a.A, frac=a.frac,
                   min_passes=a.min_passes, min_count=a.min_count, winsor_k=a.winsor_k,
                   threads=a.threads, spec=spec,
-                  tmpdir=a.tmpdir or os.path.dirname(os.path.abspath(a.out_prefix)), log=log)
+                  tmpdir=a.tmpdir or os.path.dirname(os.path.abspath(a.out_prefix)), log=log,
+                  context=a.context)
     M.save(res, a.out_prefix, prov)
     m = res["model"]
     log(f"trained in {time.time() - t:.0f} s")

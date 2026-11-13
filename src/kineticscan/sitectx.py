@@ -92,7 +92,8 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                    start_in_region: bool = True,
                    rcodes: Optional[np.ndarray] = None,
                    keep_censored: bool = False,
-                   full_read: bool = False):
+                   full_read: bool = False,
+                   context: str = "reference"):
     """Yield clean observations from primary reads in chrom:[start,end), one
     dict per (read, strand) with any kept positions:
       ctx (N, 2A+1) uint8 read-oriented context, y_ipd / y_pw float32
@@ -107,7 +108,19 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
     `in_region` marking the ones inside [start, end). Per-molecule quantities
     (speed offset, pause propensity) must be computed on the WHOLE read, as in
     training; clipping first made them depend on how the genome was chunked
-    (audit 2026-11-12: |dz| up to 2.1 in a 30 bp window)."""
+    (audit 2026-11-12: |dz| up to 2.1 in a 30 bp window).
+
+    context="reference" (default; every model before 2026-11-13): a position is
+    used only if its +-A window is an exact, ungapped match to the reference, and
+    ctx is the reference window. context="read" (strip/regenerate, Juan
+    2026-11-13, Design_v4 Q1): ctx is the read's own SEQ window (reverse-
+    complemented for the '-' strand); a position is used if its +-A window lies
+    inside the read and is all ACGT. Mismatches, insertions and soft clips are
+    kept; `pos` is -1 where the base has no reference position. Training
+    (start_in_region=True, full_read=False) then keeps every position of a read
+    counted in this region, since a read is counted in one region only."""
+    if context not in ("reference", "read"):
+        raise ValueError(f"context must be 'reference' or 'read', not {context!r}")
     rng = np.random.default_rng(seed)
     if stats is None:
         stats = {}
@@ -162,16 +175,25 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
             if not (refmap >= 0).any():
                 continue
             qseq = encode_seq(rec.query_sequence)
-            good = refmap >= 0
-            good[good] = qseq[good] == rcodes[refmap[good]]
-            good &= qseq != 255
-            d = np.where(refmap >= 0, refmap - np.arange(L), -10**12 - np.arange(L))
-            clean = _clean_centres(good, d, A)
             r = refmap
-            if full_read:
-                clean &= (r >= A) & (r < clen - A)
+            if context == "read":
+                clean = np.zeros(L, dtype=bool)
+                if L >= 2 * A + 1:
+                    cb = np.concatenate([[0], np.cumsum(qseq == 255)])
+                    q = np.arange(A, L - A)
+                    clean[q] = (cb[q + A + 1] - cb[q - A]) == 0
+                if not full_read and not start_in_region:
+                    clean &= (r >= start) & (r < end)
             else:
-                clean &= (r >= max(start, A)) & (r < min(end, clen - A))
+                good = refmap >= 0
+                good[good] = qseq[good] == rcodes[refmap[good]]
+                good &= qseq != 255
+                d = np.where(refmap >= 0, refmap - np.arange(L), -10**12 - np.arange(L))
+                clean = _clean_centres(good, d, A)
+                if full_read:
+                    clean &= (r >= A) & (r < clen - A)
+                else:
+                    clean &= (r >= max(start, A)) & (r < min(end, clen - A))
             qs = np.flatnonzero(clean)
             stats["positions_clean"] += int(qs.size)
             if qs.size == 0:
@@ -196,7 +218,10 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                 if qk.size == 0:
                     continue
                 rk = r[qk]
-                win = rcodes[rk[:, None] + offs[None, :]]
+                if context == "read":
+                    win = qseq[qk[:, None] + offs[None, :]]
+                else:
+                    win = rcodes[rk[:, None] + offs[None, :]]
                 if strand < 0:
                     win = _COMP_CODE[win[:, ::-1]]
                 yield dict(ctx=win,

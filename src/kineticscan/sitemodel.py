@@ -126,7 +126,7 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
     nbuf = 0
     it = S.iter_clean_obs(g["bam"], g["ref"], chrom, A=g["A"], frac=g["frac"],
                           min_passes=g["min_passes"], seed=g["seed"] + chrom_idx,
-                          stats=stats)
+                          stats=stats, context=g.get("context", "reference"))
     for o in it:
         cg = cg_mask(o["ctx"])            # same rule as every scorer (audit A3)
         if cg.all():
@@ -518,7 +518,8 @@ DEFAULTS = SPEC_V1
 def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
           min_passes: int = 3, min_count: int = 50, winsor_k: float = 4.0,
           block: int = 100_000, threads: int = 8, seed: int = 20261111,
-          spec: Optional[Dict] = None, tmpdir: Optional[str] = None, log=print) -> Dict:
+          spec: Optional[Dict] = None, tmpdir: Optional[str] = None, log=print,
+          context: str = "reference") -> Dict:
     spec = json.loads(json.dumps(spec or DEFAULTS))
     if min_passes < PASS_EDGES[0]:
         raise ValueError(f"min_passes must be >= {PASS_EDGES[0]} (pass bins start there)")
@@ -527,7 +528,7 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
         if need > A:
             raise ValueError(f"A={A} smaller than {ch} max window |offset| {need}")
     g = dict(bam=bam, ref=ref, A=A, frac=frac, min_passes=min_passes, seed=seed,
-             block=block, ipd=spec["ipd"], pw=spec["pw"])
+             block=block, ipd=spec["ipd"], pw=spec["pw"], context=context)
     groups = _groups(chroms, ref, threads)
     import tempfile
     tmpdir = tempfile.mkdtemp(prefix="sitemodel_", dir=tmpdir)
@@ -557,7 +558,7 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
     with np.errstate(invalid="ignore", divide="ignore"):
         x_bin = p2["ninv_s"] / p2["ninv_c"]
     x_bin = np.where(np.isfinite(x_bin), x_bin, 1.0 / np.maximum(PASS_EDGES[:-1], 1))
-    model = {"A": A, "min_passes": min_passes, "min_count": min_count,
+    model = {"A": A, "context": context, "min_passes": min_passes, "min_count": min_count,
              "normalize": bool(spec.get("normalize")), "min_mol_obs": MIN_MOL_OBS,
              "winsor_k": winsor_k, "pass_edges": PASS_EDGES.tolist(),
              "pass_bin_x": x_bin.tolist(), "pass_bin_n": p2["ninv_c"].tolist(),
@@ -722,6 +723,9 @@ class ExpectedModel:
                                        else cell_has_cg(m["offsets"])),
                                mu1=(z[f"{ch}_mu1"] if f"{ch}_mu1" in z.files else None))
         self.normalize = bool(self.meta.get("normalize"))
+        # where ctx came from in training (sitectx.iter_clean_obs); models before
+        # 2026-11-13 have no key and are reference-context
+        self.context = self.meta.get("context", "reference")
         self.min_mol_obs = int(self.meta.get("min_mol_obs", MIN_MOL_OBS))
         self.tail = None
         if "tail" in self.meta:
