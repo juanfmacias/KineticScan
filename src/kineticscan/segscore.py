@@ -66,7 +66,7 @@ def molecule_z(model: M.ExpectedModel, o: Dict) -> Dict[str, np.ndarray]:
     offp = model.molecule_offset(o["ctx"][unc], o["y_pw"][unc], "pw")
     z = (o["y_ipd"] - off - mu) / np.sqrt(var)
     zp = (o["y_pw"] - offp - mup) / np.sqrt(varp)
-    cg = model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")]
+    cg = M.cg_mask(o["ctx"])                 # the training rule, +-A context (audit A3)
     keep = (~cg) & np.isfinite(z)
     return dict(pos=o["pos"][keep], z=z[keep], zp=zp[keep])
 

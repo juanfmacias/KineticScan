@@ -176,10 +176,13 @@ def collect_groups(bam, ref, model, chrom, start, end, rcodes):
     """CG-free, uncensored per-molecule-strand arrays (pos, z, e_band) for fit().
     `model` must be loaded with molpause=False (z does not depend on it either way)."""
     from . import sitectx as S
+    from . import sitemodel as M
     out = []
+    # whole reads (audit A1): scoring estimates theta on the whole read, so the fit does too
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=3,
-                              start_in_region=False, rcodes=rcodes, keep_censored=False):
-        cg = model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")]
+                              start_in_region=False, rcodes=rcodes, keep_censored=False,
+                              full_read=True):
+        cg = M.cg_mask(o["ctx"])                  # the training rule (audit A3)
         k = int((~cg).sum())
         if k < 20:
             continue

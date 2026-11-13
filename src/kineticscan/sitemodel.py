@@ -127,7 +127,7 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
                           min_passes=g["min_passes"], seed=g["seed"] + chrom_idx,
                           stats=stats)
     for o in it:
-        cg = S.has_cg(o["ctx"])
+        cg = cg_mask(o["ctx"])            # same rule as every scorer (audit A3)
         if cg.all():
             continue
         if norm is not None:
@@ -622,6 +622,14 @@ def save(result: Dict, prefix: str, provenance: Dict) -> None:
     meta = dict(result["model"], provenance=provenance)
     with open(prefix + ".json", "w") as fh:
         json.dump(meta, fh, indent=1, default=float)
+
+
+def cg_mask(ctx: np.ndarray) -> np.ndarray:
+    """THE CG exclusion, used by training and by every scorer: the observation's
+    full read-oriented +-A context contains a CG dinucleotide. Until the
+    2026-11-12 audit (A3) the scorers used the narrower model-window cell flag,
+    while training never saw observations with a CG anywhere in +-A."""
+    return S.has_cg(ctx)
 
 
 class ExpectedModel:

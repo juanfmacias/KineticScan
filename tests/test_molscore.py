@@ -67,7 +67,10 @@ def test_sporadic_events_type_as_one_strand_nonrecurrent(scored):
     assert oz.size > 50 and np.mean(np.abs(oz) > 3) < 0.1   # the same molecule's other strand is normal
 
 
-def test_censored_kept_flagged_and_called(tmp_path):
+def test_censored_kept_flagged_not_tested(tmp_path):
+    # Capped IPD is reported and flagged, but not tested: training never sees capped
+    # values, so no trained background covers them (audit 2026-11-12; this test
+    # previously asserted they were called, which baked the invalid p in).
     truth = []
     bam, fa, rc = make_aligned_bam(tmp_path, A=A, mu_ipd=mu_ipd, kappa_ipd=kappa, a=0.4, b=0.02,
                                    mu_pw=mu_pw, n_reads=120, seed=41,
@@ -83,6 +86,8 @@ def test_censored_kept_flagged_and_called(tmp_path):
     prefix = str(tmp_path / "model"); M.save(res, prefix, {"test": True})
     out = MS.score_region(bam, fa, M.ExpectedModel(prefix), "chrT", 0, 40_000)
     o = out["obs"]
-    c = o["censored"] & np.isfinite(o["p"])
-    assert c.sum() > 20 and np.mean(o["hit"][c]) > 0.9
-    assert out["info"]["hits_censored"] == int((o["hit"] & o["censored"]).sum())
+    c = o["censored"]
+    assert c.sum() > 20                        # kept in the output, flagged
+    assert np.all(np.isnan(o["p"][c]))         # ... and not tested
+    assert not o["hit"][c].any() and out["info"]["hits_censored"] == 0
+    assert out["info"]["n_censored"] == int(c.sum())

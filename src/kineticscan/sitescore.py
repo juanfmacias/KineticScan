@@ -20,8 +20,8 @@ the polymerase copies the OTHER strand, so a modification seen at a '+' site
 sits on the reference '-' strand: `template_strand` is reported separately
 (ipdSummary reports by template strand).
 
-CG. Sites whose model context contains a CG have an UNTRAINED expectation
-(sitemodel excludes CG windows); they are scored and written, flagged
+CG. Sites with a CG anywhere in the +-A context (sitemodel.cg_mask) have an
+UNTRAINED expectation (training excludes exactly those observations); they are scored and written, flagged
 `cg_context=1`, and left out of tau^2, the empirical null and BH. They are
 the CpG positive control's input, not detector output (SPEC §7).
 """
@@ -43,27 +43,34 @@ CHI2_1_MEDIAN = 0.454936423119572
 def site_stats(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: int,
                end: int, min_passes: int = 3, rcodes: Optional[np.ndarray] = None,
                stats: Optional[Dict] = None) -> Dict[str, np.ndarray]:
-    """Aggregate every clean molecule at each (pos, read_strand) in [start, end)."""
+    """Aggregate every clean molecule at each (pos, read_strand) in [start, end).
+    Each molecule's speed offset is computed on its whole read (as in training)."""
     A = model.A
-    keys_l, cell_l, r_l, w_l, rp_l, wp_l, n_l = [], [], [], [], [], [], []
+    keys_l, cell_l, cg_l, r_l, w_l, rp_l, wp_l, n_l = [], [], [], [], [], [], [], []
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=A, min_passes=min_passes,
-                              stats=stats, start_in_region=False, rcodes=rcodes):
-        n = np.full(o["pos"].size, o["n"], float)
-        mu, var = model.expected(o["ctx"], n, "ipd")
-        mup, varp = model.expected(o["ctx"], n, "pw")
-        # v2 models: remove the (read, strand) speed offset exactly as training did
-        mu = mu + model.molecule_offset(o["ctx"], o["y_ipd"], "ipd")
-        mup = mup + model.molecule_offset(o["ctx"], o["y_pw"], "pw")
-        keys_l.append(o["pos"] * 2 + (1 if o["strand"] > 0 else 0))
-        cell_l.append(model.cells(o["ctx"], "ipd"))
-        r_l.append(o["y_ipd"] - mu); w_l.append(1.0 / var)
-        rp_l.append(o["y_pw"] - mup); wp_l.append(1.0 / varp)
+                              stats=stats, start_in_region=False, rcodes=rcodes, full_read=True):
+        # v2 models: the (read, strand) speed offset from the WHOLE read, exactly as
+        # training; then keep only positions inside [start, end)
+        off = model.molecule_offset(o["ctx"], o["y_ipd"], "ipd")
+        offp = model.molecule_offset(o["ctx"], o["y_pw"], "pw")
+        m = o["in_region"]
+        if not m.any():
+            continue
+        ctx = o["ctx"][m]; y = o["y_ipd"][m]; yp = o["y_pw"][m]; pos = o["pos"][m]
+        n = np.full(pos.size, o["n"], float)
+        mu, var = model.expected(ctx, n, "ipd")
+        mup, varp = model.expected(ctx, n, "pw")
+        mu = mu + off; mup = mup + offp
+        keys_l.append(pos * 2 + (1 if o["strand"] > 0 else 0))
+        cell_l.append(model.cells(ctx, "ipd")); cg_l.append(M.cg_mask(ctx))
+        r_l.append(y - mu); w_l.append(1.0 / var)
+        rp_l.append(yp - mup); wp_l.append(1.0 / varp)
         n_l.append(n)
     if not keys_l:
         return {}
     key = np.concatenate(keys_l)
     site, inv = np.unique(key, return_inverse=True)
-    cell = np.concatenate(cell_l)
+    cell = np.concatenate(cell_l); cgo = np.concatenate(cg_l)
     r = np.concatenate(r_l); w = np.concatenate(w_l)
     rp = np.concatenate(rp_l); wp = np.concatenate(wp_l)
     n = np.concatenate(n_l)
@@ -79,7 +86,7 @@ def site_stats(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: in
     first[inv[::-1]] = np.arange(inv.size)[::-1]       # first observation of each site
     d = swr / sw
     return dict(pos=site // 2, read_strand=np.where(site % 2 == 1, 1, -1).astype(np.int8),
-                depth=depth, mean_passes=npass, cell=cell[first],
+                depth=depth, mean_passes=npass, cell=cell[first], cg=cgo[first],
                 d_ipd=d, v_samp=1.0 / sw,
                 q_het=swr2 - swr ** 2 / sw,              # Cochran's Q: molecule disagreement
                 d_pw=swrp / swp, v_samp_pw=1.0 / swp)
@@ -111,7 +118,9 @@ def finalize(st: Dict[str, np.ndarray], model: M.ExpectedModel,
              tau2: Optional[float] = None, tau2_pw: Optional[float] = None,
              min_depth: int = 1) -> Dict:
     """Add cg flag, z, empirical-null p and BH q (CG-free, depth>=min_depth)."""
-    cg = model.ch["ipd"]["has_cg"][st["cell"]]
+    # CG anywhere in the +-A context (sitemodel.cg_mask, the training rule); the
+    # context is a property of the site, so the first observation gives it
+    cg = st["cg"]
     testable = (~cg) & (st["depth"] >= min_depth)
     if tau2 is None:
         tau2 = estimate_tau2(st["d_ipd"][testable], st["v_samp"][testable])

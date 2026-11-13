@@ -91,7 +91,8 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                    stats: Optional[Dict[str, int]] = None,
                    start_in_region: bool = True,
                    rcodes: Optional[np.ndarray] = None,
-                   keep_censored: bool = False):
+                   keep_censored: bool = False,
+                   full_read: bool = False):
     """Yield clean observations from primary reads in chrom:[start,end), one
     dict per (read, strand) with any kept positions:
       ctx (N, 2A+1) uint8 read-oriented context, y_ipd / y_pw float32
@@ -99,7 +100,14 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
       pos int64 (reference position).
     `frac` < 1 subsamples positions (seeded). `stats`, if given, is updated
     in place (reads_seen, reads_used, no_kinetics, one_strand_empty,
-    positions_clean)."""
+    positions_clean).
+
+    full_read=True (scoring): reads are still those overlapping [start, end),
+    but every clean position of the read on the chromosome is yielded, with
+    `in_region` marking the ones inside [start, end). Per-molecule quantities
+    (speed offset, pause propensity) must be computed on the WHOLE read, as in
+    training; clipping first made them depend on how the genome was chunked
+    (audit 2026-11-12: |dz| up to 2.1 in a 30 bp window)."""
     rng = np.random.default_rng(seed)
     if stats is None:
         stats = {}
@@ -160,7 +168,10 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
             d = np.where(refmap >= 0, refmap - np.arange(L), -10**12 - np.arange(L))
             clean = _clean_centres(good, d, A)
             r = refmap
-            clean &= (r >= max(start, A)) & (r < min(end, clen - A))
+            if full_read:
+                clean &= (r >= A) & (r < clen - A)
+            else:
+                clean &= (r >= max(start, A)) & (r < min(end, clen - A))
             qs = np.flatnonzero(clean)
             stats["positions_clean"] += int(qs.size)
             if qs.size == 0:
@@ -192,7 +203,8 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                            y_ipd=np.log1p(codec.decode(cp)).astype(np.float32),
                            y_pw=np.log1p(codec.decode(pw[ik])).astype(np.float32),
                            n=int(npass), strand=strand, pos=rk,
-                           qname=rec.query_name, qpos=qk, censored=cens)
+                           qname=rec.query_name, qpos=qk, censored=cens,
+                           in_region=(rk >= start) & (rk < end))
 
 
 def has_cg(ctx: np.ndarray) -> np.ndarray:

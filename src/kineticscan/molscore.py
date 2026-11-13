@@ -10,16 +10,26 @@ observation is tested on its own:
 against the same trained sitemodel. No tau^2 term: b was fitted from pooled
 per-molecule residuals, so it already contains site-to-site model error.
 
-Calibration (DECISIONS #3): scaled-t empirical null fitted on the body of
-CG-free, uncensored z; two-sided p; BH over CG-free observations.
+Per-molecule quantities are computed on the WHOLE read, as in training: the
+(read, strand) speed offset (v2 normalization) and the pause propensity theta
+(molpause). Only positions inside the scored region are returned, so z and p do
+not depend on how the genome is chunked.
+
+p-values. With a v2 model (pause tail): one-sided slow,
+p = P(Z >= z | context, passes) * [c(z) + (1 - c(z)) theta]  (molpause, when
+fitted), BH over the testable observations of the call. With a v1 model: the
+scaled-t empirical null of DECISIONS #3, two-sided (kept for comparison).
+BH runs per call (region): q depends on the region's size; a genome-wide FDR
+needs the p column of all regions pooled.
 
 Censoring (SPEC §2.3/§12): IPD at codepoint 255 (952 frames) is right-censored.
-Such observations are KEPT here, flagged, and scored at the cap -- their z is a
-lower bound, so their p is conservative. They are among the strongest single-
-molecule slow events and dropping them would remove exactly the signal.
+Such observations are KEPT in the output and flagged, but NOT tested: training
+excludes capped values, so the trained pause tail has no support for them and
+their p would not be a valid p (audit 2026-11-12; on HG01081 s4, 1 in 10M).
 
-CG: observations whose model context contains CG are scored and flagged, and
-excluded from the null and BH (untrained expectation; CpG is a control only).
+CG: observations with a CG anywhere in the +-A context (sitemodel.cg_mask, the
+same rule as training) are scored and flagged, and excluded from BH (untrained
+expectation; CpG is a control only).
 
 Each event also reports what DECISIONS #10 types it by: whether the SAME
 molecule's other strand is also slow at that reference position
@@ -50,7 +60,12 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
     name_idx: Dict[str, int] = {}
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=min_passes,
                               stats=stats, start_in_region=False, rcodes=rcodes,
-                              keep_censored=True):
+                              keep_censored=True, full_read=True):
+        # everything per-molecule (speed offset, pause propensity) is computed on the
+        # WHOLE read, as in training; only positions inside [start, end) are kept
+        inr = o["in_region"]
+        if not inr.any():
+            continue
         k = o["pos"].size
         n = np.full(k, o["n"], float)
         mu, var = model.expected(o["ctx"], n, "ipd")
@@ -59,18 +74,11 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         off = model.molecule_offset(o["ctx"][unc], o["y_ipd"][unc], "ipd")
         offp = model.molecule_offset(o["ctx"][unc], o["y_pw"][unc], "pw")
         r = o["y_ipd"] - off - mu
-        mi = name_idx.setdefault(o["qname"], len(name_idx))
-        if mi == len(names):
-            names.append(o["qname"])
-        cols["mol"].append(np.full(k, mi, np.int32))
-        cols["pos"].append(o["pos"]); cols["strand"].append(np.full(k, o["strand"], np.int8))
-        cols["n"].append(np.full(k, o["n"], np.int16)); cols["qpos"].append(o["qpos"])
-        cols["z_ipd"].append(r / np.sqrt(var)); cols["resid"].append(r)
-        cols["z_pw"].append((o["y_pw"] - offp - mup) / np.sqrt(varp))
-        cols["offset"].append(np.full(k, off, np.float32))
-        cg = model.ch["ipd"]["has_cg"][model.cells(o["ctx"], "ipd")]
+        zz = r / np.sqrt(var)
+        cg = M.cg_mask(o["ctx"])
+        row = dict(pos=o["pos"], qpos=o["qpos"], z_ipd=zz, resid=r,
+                   z_pw=(o["y_pw"] - offp - mup) / np.sqrt(varp), censored=o["censored"], cg=cg)
         if model.tail is not None:
-            zz = r / np.sqrt(var)
             ps = model.slow_p(o["ctx"], zz, n)
             p0 = model.slow_p(o["ctx"], np.full(k, M.TAIL_T0), n)
             th = np.ones(k)
@@ -83,9 +91,17 @@ def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
                                                                 model.molpause["prior"]))
                 ps = np.minimum(ps * MP.factor(th, zz, model.molpause), 1.0)
                 p0 = np.minimum(p0 * MP.factor(th, np.full(k, M.TAIL_T0), model.molpause), 1.0)
-            cols["p_slow"].append(ps); cols["pi0"].append(p0); cols["theta"].append(th)
-        cols["censored"].append(o["censored"])
-        cols["cg"].append(cg)
+            row.update(p_slow=ps, pi0=p0, theta=th)
+        mi = name_idx.setdefault(o["qname"], len(name_idx))
+        if mi == len(names):
+            names.append(o["qname"])
+        kr = int(inr.sum())
+        cols["mol"].append(np.full(kr, mi, np.int32))
+        cols["strand"].append(np.full(kr, o["strand"], np.int8))
+        cols["n"].append(np.full(kr, o["n"], np.int16))
+        cols["offset"].append(np.full(kr, off, np.float32))
+        for kk, v in row.items():
+            cols[kk].append(v[inr])
     if not names:
         return {}
     out = {k: np.concatenate(v) for k, v in cols.items() if v}
@@ -102,7 +118,9 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
     z = ob["z_ipd"]
     body = (~ob["cg"]) & (~ob["censored"]) & np.isfinite(z)
     null = EmpiricalNull.fit(z[body])
-    test = (~ob["cg"]) & np.isfinite(z)
+    # censored IPD (952-frame cap) is reported but NOT tested: training never saw
+    # capped values, so the trained tail does not cover them (audit 2026-11-12)
+    test = (~ob["cg"]) & np.isfinite(z) & (~ob["censored"])
     p = np.full(z.size, np.nan)
     tail_model = "p_slow" in ob
     if tail_model:
