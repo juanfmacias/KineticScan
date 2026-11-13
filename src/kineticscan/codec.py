@@ -59,8 +59,13 @@ _DECODE_SORTED = _DECODE.astype(np.int64)
 def encode(frames) -> np.ndarray:
     """Lossy-encode frame counts to codec-V1 codepoints (uint8).
 
-    Each duration is mapped to the codepoint whose decoded value is nearest
-    (ties to the lower codepoint), matching the spec's round-to-nearest rule.
+    Each duration is mapped to the codepoint whose decoded value is nearest,
+    ties to the UPPER codepoint: the PacBio spec's example (194 -> 196, code
+    129) and pbcore's framesToCode (2.1.2, _BamSupport._makeLookup) both do
+    this. Until 2026-11-13 ties went to the lower codepoint (every odd frame
+    value in 65..189, and the midpoints above); only synthetic data and
+    regeneration ever used encode, decoding real data is unaffected.
+    tests/test_codec_pbcore.py checks every frame 0..1100 against pbcore.
     Values above the 952-frame cap saturate at codepoint 255.
     """
     f = np.asarray(frames)
@@ -69,6 +74,6 @@ def encode(frames) -> np.ndarray:
     hi = np.searchsorted(_DECODE_SORTED, f, side="left")
     hi = np.clip(hi, 0, 255)
     lo = np.clip(hi - 1, 0, 255)
-    pick_lo = np.abs(_DECODE_SORTED[lo] - f) <= np.abs(_DECODE_SORTED[hi] - f)
+    pick_lo = np.abs(_DECODE_SORTED[lo] - f) < np.abs(_DECODE_SORTED[hi] - f)
     cp = np.where(pick_lo, lo, hi)
     return cp.astype(np.uint8)
