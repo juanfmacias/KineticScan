@@ -47,7 +47,7 @@ Methylation calls belong to methylation-specialist.
 | sees real template chemistry | aggregate only: CG contexts have a heavier slow tail than CG-free ones | Visualize_v2_HowItWorks §7 |
 | strand orientation | passed on the aligned data (context-reversal control) | Phase0_Context_Window |
 | **detects real events** | **not shown**: 0 calls on chr20:10–12 Mb; no positive control yet | Score_v2 |
-| **CpG positive control (SPEC §11.3)** | **not run on the aligned track** (MM/ML present on 88% of reads) | none |
+| **CpG positive control (SPEC §11.3)** | **FAILS** on chr20 (2026-11-13): island vs bulk has the wrong sign and a rising O/E trend, so a regional confound swamps it. The primrose split shows a localized 5mC-shaped signal (+0.49 z at the anchor, +0.98 at +2), but that test is circular | CpG_Control_Aligned |
 
 ## Inputs
 - **Aligned BAM** from pbmm2 `--preset HIFI --sort`. Do not use `--strip`: fi/ri/fp/rp/fn/rn must survive.
