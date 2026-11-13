@@ -1,0 +1,78 @@
+#!/usr/bin/env python
+"""Regenerate full kinetics on a stripped BAM (kineticscan.stripregen; Design_v4).
+
+  regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam [--seed 0] [--model PREFIX] [--nulllaw FILE]
+
+The model and null law default to the ones named in the stripped BAM's header. Both are checked against the
+fingerprint recorded at strip time. Kept intervals are restored byte for byte. Stripped positions are drawn from
+the model (deterministic in seed, model, read and strand). Every regenerated record carries Xg:Z:regenerated:<seed>,
+and the header gets a @PG line. Supplementary/secondary records get their primary's regenerated arrays (looked up
+through the SA tag; an indexed, coordinate-sorted input is needed for those). Writes REGEN.bam and
+REGEN.bam.regen.json.
+"""
+import argparse, json, os, sys, time
+import pysam
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR  # noqa: E402
+
+
+def find_primary(bam, rec):
+    for ent in rec.get_tag("SA").rstrip(";").split(";"):
+        rname, pos = ent.split(",")[:2]
+        pos = int(pos) - 1
+        for r in bam.fetch(rname, max(0, pos), pos + 1):
+            if r.query_name == rec.query_name and not r.is_supplementary and not r.is_secondary:
+                return r
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
+    a = ap.parse_args()
+    t0 = time.time()
+    with pysam.AlignmentFile(a.inp, "rb", check_sq=False) as b:
+        hdr = b.header.to_dict()
+        sp = SR.strip_params_from_header(hdr)
+        if sp is None:
+            sys.exit(f"{a.inp} has no kineticscan-strip @CO line: not a stripped BAM")
+        model = M.ExpectedModel(a.model or sp["model"], molpause=False)
+        if model.fingerprint != sp["fingerprint"]:
+            sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
+        law = NL.load(model, a.nulllaw or sp["nulllaw"])
+        sampler = NL.Sampler(law)
+        prov = S.provenance(a.inp, dict(vars(a), strip_params=sp, **M.model_provenance(model)))
+        sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"
+        pg = dict(ID=f"kineticscan-regenerate.{len(hdr.get('PG', []))}", PN="kineticscan-regenerate",
+                  VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
+        hdr = SR.regen_header(hdr, pg)
+        tot = dict(records=0, bases=0, regenerated=0, supplementary_or_secondary=0)
+        lookup = pysam.AlignmentFile(a.inp, "rb") if sorted_ else None
+        with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
+            for rec in b.fetch(until_eof=True):
+                tot["records"] += 1
+                prim = None
+                if rec.has_tag("Xs"):
+                    tot["supplementary_or_secondary"] += 1
+                    if lookup is None:
+                        sys.exit(f"{rec.query_name}: supplementary record in an unsorted/unindexed BAM")
+                    prim = find_primary(lookup, rec)
+                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim)
+                for k in st:
+                    tot[k] += st[k]
+                o.write(rec)
+        if lookup is not None:
+            lookup.close()
+    if sorted_:
+        pysam.index(a.out)
+    tot["regenerated_fraction"] = tot["regenerated"] / max(tot["bases"], 1)
+    tot["seconds"] = round(time.time() - t0, 1)
+    S.write_json(dict(stats=tot, provenance=prov), a.out + ".regen.json")
+    print(json.dumps(tot, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main()

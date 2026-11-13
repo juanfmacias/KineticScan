@@ -31,6 +31,10 @@ CTX_T = 4.0
 TAIL_TS = (3.0, 4.0, 5.0)
 BLOCK = 100_000
 ALPHAS = (1e-2, 1e-3, 1e-4, 1e-5)
+# coarse joint (z_ipd, z_pw) grid per pass bin, for the regenerator's joint draw (slow IPD and slow PW co-occur
+# 5-8x more than chance, NullLaw_v2ref_HG01081_s4.md)
+ZJ_EDGES = np.arange(-10.0, 20.0 + 0.25, 0.5)
+NJ = ZJ_EDGES.size - 1
 
 
 def empty(model: M.ExpectedModel) -> Dict[str, np.ndarray]:
@@ -42,12 +46,17 @@ def empty(model: M.ExpectedModel) -> Dict[str, np.ndarray]:
         out[f"{ch}_ctx_slow"] = np.zeros(nc, np.int64)
         out[f"{ch}_ctx_fast"] = np.zeros(nc, np.int64)
     out["mom"] = np.zeros(6)                                         # n, si, sp, sii, spp, sip
+    out["joint"] = np.zeros((M.NB, NJ, NJ), np.int64)                # pass bin x z_ipd bin x z_pw bin
     out["co"] = np.zeros((len(TAIL_TS), 2, 3), np.int64)             # t x side(slow,fast) x (ipd, pw, both)
     return out
 
 
 def _zbin(z):
     return np.clip(np.floor((z - M.Z_LO) / M.DZ).astype(np.int64), 0, M.NH - 1)
+
+
+def _zjbin(z):
+    return np.clip(np.floor((z - ZJ_EDGES[0]) / 0.5).astype(np.int64), 0, NJ - 1)
 
 
 def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray, block: int = BLOCK) -> None:
@@ -70,6 +79,9 @@ def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray,
             acc[f"{ch}_ctx_slow"] += np.bincount(k[z >= CTX_T], minlength=acc[f"{ch}_ctx_n"].size)
             acc[f"{ch}_ctx_fast"] += np.bincount(k[z <= -CTX_T], minlength=acc[f"{ch}_ctx_n"].size)
     acc["mom"] += [zi.size, zi.sum(), zp.sum(), (zi * zi).sum(), (zp * zp).sum(), (zi * zp).sum()]
+    if "joint" in acc:
+        ji, jp = _zjbin(zi), _zjbin(zp)
+        acc["joint"][nb] += np.bincount(ji * NJ + jp, minlength=NJ * NJ).reshape(NJ, NJ)
     for ti, t in enumerate(TAIL_TS):
         for si, (a, b) in enumerate(((zi >= t, zp >= t), (zi <= -t, zp <= -t))):
             acc["co"][ti, si] += [a.sum(), b.sum(), (a & b).sum()]
@@ -112,8 +124,12 @@ def _side_curve(h_row: np.ndarray, side: str, min_tail: int = MIN_TAIL):
 
 def fit(acc: Dict, half: int = 0, min_tail: int = MIN_TAIL) -> Dict:
     """Null law from one half (0 = fit, 1 = held out) or both (half=None). Pass bins with fewer than 1e5
-    observations fall back to the pooled curve."""
+    observations fall back to the pooled curve. The joint (z_ipd, z_pw) histogram, if accumulated, is carried
+    as is (both halves)."""
     law = dict(min_tail=min_tail, z_fit_hi=M.Z_FIT_HI, channels={})
+    if "joint" in acc:
+        law["joint"] = acc["joint"].tolist()
+        law["joint_edges"] = ZJ_EDGES.tolist()
     for ch in CHANNELS:
         H = acc[f"{ch}_hist"]
         H = H.sum(0) if half is None else H[half]
@@ -222,3 +238,62 @@ def load(model: M.ExpectedModel, path: str) -> Dict:
     if law.get("model_fingerprint") != model.fingerprint:
         raise ValueError(f"{path} was fitted for model {law.get('model_fingerprint')!r}, not {model.fingerprint}")
     return law
+
+
+class Sampler:
+    """Draws (z_ipd, z_pw) from the null law for regeneration (Design_v4 §5).
+
+    - z_ipd comes from the fine per-pass-bin marginal (the DZ grid, recovered from the stored slow survival).
+    - z_pw is drawn conditionally: first its coarse 0.5-SD cell from the joint histogram row of z_ipd's coarse cell
+      (pass-bin row if it has >= MIN_ROW observations, else the row pooled over pass bins, else the PW marginal),
+      then a fine bin inside that cell from the fine PW marginal.
+    - Within a fine bin the value is uniform.
+    Known v1 approximation: the context factor of the slow tail (rho) is not used; draws are pooled per pass bin."""
+    MIN_ROW = 50
+
+    def __init__(self, law: Dict):
+        zs = M.Z_EDGES[:-1]
+        self.lo = zs
+        self.pmf = {}
+        for ch in CHANNELS:
+            rows = []
+            for b in range(M.NB):
+                S = np.asarray(law["channels"][ch]["slow"]["by_pass"][b]["S"], float)
+                p = np.clip(S - np.append(S[1:], 0.0), 0, None)
+                rows.append(p / p.sum() if p.sum() > 0 else np.full(p.size, 1.0 / p.size))
+            self.pmf[ch] = np.array(rows)                              # NB x NH
+        if "joint" not in law:
+            raise ValueError("null law has no joint (z_ipd, z_pw) histogram; refit with this version of nulllaw")
+        self.joint = np.asarray(law["joint"], float)                    # NB x NJ x NJ
+        self.joint_pooled = self.joint.sum(0)
+        # fine PW bin -> coarse cell
+        self.fine_to_coarse = _zjbin(zs + M.DZ / 2)
+
+    def _draw_fine(self, rng, pmf_row, k):
+        j = rng.choice(pmf_row.size, size=k, p=pmf_row)
+        return self.lo[j] + rng.random(k) * M.DZ
+
+    def draw(self, rng: np.random.Generator, nb: int, k: int):
+        """k joint draws for one pass bin. Returns (z_ipd, z_pw)."""
+        zi = self._draw_fine(rng, self.pmf["ipd"][nb], k)
+        zp = np.empty(k)
+        rows = _zjbin(zi)
+        pw = self.pmf["pw"][nb]
+        for r in np.unique(rows):
+            m = rows == r
+            row = self.joint[nb, r]
+            if row.sum() < self.MIN_ROW:
+                row = self.joint_pooled[r]
+            if row.sum() < self.MIN_ROW:
+                zp[m] = self._draw_fine(rng, pw, int(m.sum()))
+                continue
+            cells = rng.choice(NJ, size=int(m.sum()), p=row / row.sum())
+            out = np.empty(cells.size)
+            for c in np.unique(cells):
+                mc = cells == c
+                w = np.where(self.fine_to_coarse == c, pw, 0.0)
+                if w.sum() <= 0:
+                    w = pw
+                out[mc] = self._draw_fine(rng, w / w.sum(), int(mc.sum()))
+            zp[m] = out
+        return zi, zp

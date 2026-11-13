@@ -22,6 +22,17 @@ For the aligned track, the order of use and the exact commands are in `../ALIGNE
 | `score_segments.py` | `score_segments.sbatch` | slow-segment calls for one region (experimental) | `.segments.tsv.gz`, `.json` |
 | `merge_bh.py` | none (fast) | genome-wide BH over a manifest of score outputs; certifies exactness (audit A8) | `.<track>.merged.tsv.gz/.json` |
 | `check_kinetics_tags.py` | `check_kinetics_tags.sbatch` | read-by-read kinetics-tag survival, input vs aligned BAM (audit A12) | `<out>.json`; exit status 1 on failure |
+| `cpg_control_aligned.py` | `cpg_control_aligned.array.sbatch` | CpG positive control (SPEC §11.3; local contrast, DECISIONS #11) | `.json`, `.local.json`, figure TSVs |
+| `cg_mask_fraction.py` | none (`--wrap`) | share of a reference the CG mask excludes, with a width sweep | `.tsv`, `.json` |
+
+## Kinetics compression: strip / regenerate (longread-engineer, Nov 2026; Analysis/.../Design_v4_StripRegenerate.md)
+| script | wrapper | does | output |
+|---|---|---|---|
+| `train_sitemodel.py --context read` | `train_sitemodel.sbatch` | the read-context model compression uses | `<model>.npz/.json` |
+| `fit_nulllaw.py` | `fit_nulllaw.array.sbatch` | two-sided IPD/PW null law (and the joint draw table), held-out check | `<model>.nulllaw.json`, check `.json`/TSVs |
+| `strip_kinetics.py` | none yet | removes fi/ri/fp/rp, keeps unexplained / CG / capped intervals in Xf/Xr/Xi/Xj/Xp/Xq | `STRIPPED.bam`, `.strip.json` |
+| `regenerate_kinetics.py` | none yet | restores full arrays: kept values exact, the rest drawn from the model | `REGEN.bam`, `.regen.json` |
+| `check_supplementary_kinetics.py` | none (`--wrap`) | are supplementary records' kinetics copies of the primary's? | `.json`; exit 1 if not |
 
 ## Aligned track: diagnostic (behind ELN entries)
 | script | ELN entry |

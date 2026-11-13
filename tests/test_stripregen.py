@@ -1,0 +1,260 @@
+"""T0 for strip/regenerate (Design_v4 §6): synthetic aligned BAM with known per-molecule events.
+
+Checks: the per-record layout equals sitectx.iter_clean_obs(context="read"); the stripped BAM is kinetics-free and
+declares it; kept values come back byte for byte, and every other field is unchanged; supplementary records are
+restored from their primary; regeneration is deterministic in the seed; implanted events are kept (recall);
+regenerated values follow the null law; DS items and raw-frame (B,S) arrays round trip; capped values are kept.
+No prior art in Juan's ELN or General_Code (checked 2026-11-13; Compression/ holds only generic bgzip/CRAM wrappers)."""
+import array
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pysam
+import pytest
+
+HERE = os.path.dirname(__file__)
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(ROOT, "src")); sys.path.insert(0, HERE)
+from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, codec  # noqa: E402
+from test_tailmodel import A, mu_ipd, mu_pw, kappa, pause, SPEC2, OFF_SD  # noqa: E402
+from synth_aligned import make_aligned_bam  # noqa: E402
+
+DS = "READTYPE=CCS;Ipd:Frames=ip;PulseWidth:Frames=pw;BINDINGKIT=102-739-100;FRAMERATEHZ=100.000000"
+
+
+def _run(script, *args):
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", script), *args], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return r
+
+
+def _with_rg_and_supplementary(src, dst):
+    """Copy src adding an @RG with a kinetics manifest and one supplementary record (a copy of a primary,
+    as pbmm2 writes them: identical arrays, SA pointing at the primary)."""
+    with pysam.AlignmentFile(src) as b:
+        h = b.header.to_dict()
+        recs = list(b.fetch(until_eof=True))
+    h["RG"] = [dict(ID="rg1", PL="PACBIO", DS=DS)]
+    hdr = pysam.AlignmentHeader.from_dict(h)
+    out = []
+    for i, r in enumerate(recs):
+        d = r.to_dict()
+        out.append(pysam.AlignedSegment.from_dict(d, hdr))
+        if i == 5:
+            sup = pysam.AlignedSegment.from_dict(d, hdr)
+            sup.flag = sup.flag | 2048
+            sup.set_tag("SA", f"chrT,{r.reference_start + 1},{'-' if r.is_reverse else '+'},{r.cigarstring},60,0;")
+            out.append(sup)
+    with pysam.AlignmentFile(dst, "wb", header=hdr) as o:
+        for r in out:
+            o.write(r)
+    pysam.index(dst)
+    return dst
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("stripregen")
+    truth = []
+    bam0, fa, rc = make_aligned_bam(tmp, A=A, mu_ipd=mu_ipd, kappa_ipd=kappa, a=0.4, b=0.02, mu_pw=mu_pw,
+                                    n_reads=400, seed=23, mol_offset_sd=OFF_SD, pause_rate=pause,
+                                    mol_implant_rate=3e-4, mol_implant_delta=3.0, truth_out=truth)
+    bam = _with_rg_and_supplementary(bam0, str(tmp / "in.bam"))
+    res = M.train(bam0, fa, ["chrT"], A=A, min_passes=3, threads=1, block=2_000, spec=SPEC2,
+                  log=lambda *_: None, context="read")
+    prefix = str(tmp / "model"); M.save(res, prefix, {"test": True})
+    model = M.ExpectedModel(prefix)
+    spec = importlib.util.spec_from_file_location("fnl", os.path.join(ROOT, "scripts", "fit_nulllaw.py"))
+    fnl = importlib.util.module_from_spec(spec); spec.loader.exec_module(fnl)
+    acc = fnl.region_acc(bam0, fa, model, "chrT", 0, 40_000, block=2_000)
+    law = NL.fit({k: v for k, v in acc.items() if k != "n_mol"}, half=None)
+    NL.save(law, model, prefix + ".nulllaw.json", {})
+    st = str(tmp / "stripped.bam")
+    _run("strip_kinetics.py", "--in", bam, "--out", st, "--model", prefix, "--allow-model-mismatch")
+    regen = {}
+    for name, seed in (("s0", 0), ("s0b", 0), ("s1", 1)):
+        regen[name] = str(tmp / f"regen_{name}.bam")
+        _run("regenerate_kinetics.py", "--in", st, "--out", regen[name], "--seed", str(seed))
+    return dict(tmp=tmp, bam=bam, bam0=bam0, fa=fa, model=model, law=law, stripped=st, regen=regen, truth=truth)
+
+
+def _recs(path):
+    with pysam.AlignmentFile(path) as b:
+        return list(b.fetch(until_eof=True))
+
+
+def _tagkey(strand_ref, rec):
+    """(Xf|Xr, index function) for a reference-strand observation on this record (pbmm2 orientation)."""
+    same_dir = (strand_ref > 0) != rec.is_reverse
+    return "Xf" if same_dir else "Xr"
+
+
+def test_record_layout_matches_iter_clean_obs(setup):
+    """The orientation-free layout (forward = fi with native context, reverse = ri with revcomp context) is the
+    same observation set the read-context model was trained on."""
+    recs = {r.query_name: r for r in _recs(setup["bam0"])}
+    n = 0
+    for o in S.iter_clean_obs(setup["bam0"], setup["fa"], "chrT", A=A, min_passes=3, context="read",
+                              keep_censored=True):
+        rec = recs[o["qname"]]; L = rec.query_length
+        name = "f" if _tagkey(o["strand"], rec) == "Xf" else "r"
+        idx = o["qpos"] if o["strand"] > 0 else L - 1 - o["qpos"]
+        st = {s[0]: s for s in SR._strands(rec)}[name]
+        ctx, ok = SR.windows(st[4], A)
+        assert ok[idx].all() and np.array_equal(ctx[idx], o["ctx"])
+        assert np.allclose(np.log1p(codec.decode(st[1][idx])), o["y_ipd"])
+        n += idx.size
+    assert n > 1e5
+
+
+def test_stripped_bam_is_kinetics_free_and_says_so(setup):
+    with pysam.AlignmentFile(setup["stripped"]) as b:
+        h = b.header.to_dict()
+        recs = list(b.fetch(until_eof=True))
+    assert "Ipd:" not in h["RG"][0]["DS"] and "PulseWidth:" not in h["RG"][0]["DS"]
+    assert any(p["PN"] == "kineticscan-strip" for p in h["PG"])
+    assert SR.strip_params_from_header(h)["fingerprint"] == setup["model"].fingerprint
+    for r in recs:
+        assert not any(r.has_tag(t) for t in SR.KIN)
+        if r.is_supplementary:
+            assert r.get_tag("Xs") == "supplementary" and not r.has_tag("Xm")
+        else:
+            assert r.has_tag("Xm") and r.has_tag("Xf") and r.has_tag("Xr")
+    js = json.load(open(setup["stripped"] + ".strip.json"))["stats"]
+    # the synthetic reference is uniform random, so ~73% of bases have a CG within +-10 (human: 17.8%); test the
+    # quantities that do not depend on that
+    assert js["tested"] > 5e5 and js["always_kept"] + js["tested"] == js["bases"]
+    assert js["flag_rate_of_tested"] < 0.015, js                 # nominal ~4 x 1e-3, plus the implanted events
+    assert js["always_kept_fraction"] <= js["kept_fraction"] < 1.0
+    assert js["bytes_out"] < js["bytes_in"]
+
+
+def test_kept_values_restored_exactly_and_nothing_else_changes(setup):
+    orig, strp, reg = _recs(setup["bam"]), _recs(setup["stripped"]), _recs(setup["regen"]["s0"])
+    assert len(orig) == len(strp) == len(reg)
+    with pysam.AlignmentFile(setup["regen"]["s0"]) as b:
+        assert b.header.to_dict()["RG"][0]["DS"] == DS                         # manifest restored exactly
+    other = lambda r: {t: v for t, v in r.get_tags() if t not in SR.KIN + SR.STRIP_TAGS + ("Xg",)}
+    for o, s, g in zip(orig, strp, reg):
+        assert (o.query_name, o.flag, o.reference_start, o.cigarstring, o.query_sequence) == \
+               (g.query_name, g.flag, g.reference_start, g.cigarstring, g.query_sequence)
+        assert list(o.query_qualities) == list(g.query_qualities)
+        assert other(o) == other(g)
+        assert g.get_tag("Xg") == "regenerated:0"
+        for t in SR.KIN:
+            assert len(o.get_tag(t)) == len(g.get_tag(t))
+        if o.is_supplementary:
+            continue
+        L = o.query_length
+        for iv, ti, tp in (("Xf", "fi", "fp"), ("Xr", "ri", "rp")):
+            if len(o.get_tag(ti)) == 0:
+                continue
+            keep = SR.decode_intervals(np.asarray(s.get_tag(iv)), L)
+            assert np.array_equal(np.asarray(o.get_tag(ti))[keep], np.asarray(g.get_tag(ti))[keep])
+            assert np.array_equal(np.asarray(o.get_tag(tp))[keep], np.asarray(g.get_tag(tp))[keep])
+
+
+def test_supplementary_gets_its_primary_regenerated_arrays(setup):
+    reg = _recs(setup["regen"]["s0"])
+    sup = [r for r in reg if r.is_supplementary]
+    assert len(sup) == 1
+    prim = [r for r in reg if r.query_name == sup[0].query_name and not r.is_supplementary][0]
+    for t in SR.KIN:
+        assert list(sup[0].get_tag(t)) == list(prim.get_tag(t))
+
+
+def test_regeneration_is_deterministic_in_the_seed(setup):
+    a, b, c = (_recs(setup["regen"][k]) for k in ("s0", "s0b", "s1"))
+    strp = _recs(setup["stripped"])
+    diff_strip = 0
+    for ra, rb, rc_, rs in zip(a, b, c, strp):
+        for t in SR.KIN:
+            assert list(ra.get_tag(t)) == list(rb.get_tag(t))
+        if rs.is_supplementary:
+            continue
+        x, y = np.asarray(ra.get_tag("fi")), np.asarray(rc_.get_tag("fi"))
+        if x.size:
+            keep = SR.decode_intervals(np.asarray(rs.get_tag("Xf")), ra.query_length)
+            assert np.array_equal(x[keep], y[keep])
+            diff_strip += int((x[~keep] != y[~keep]).sum())
+    assert diff_strip > 1000                                     # another seed is another draw
+
+
+def test_implanted_events_are_kept(setup):
+    """Recall: every implanted per-molecule event (+3 log IPD, about 20x) sits in a kept interval."""
+    recs = {r.query_name: r for r in _recs(setup["stripped"]) if not r.is_supplementary}
+    kept = tot = 0
+    for qn, strand, refpos in setup["truth"]:
+        r = recs[qn]; L = r.query_length
+        q = refpos - r.reference_start
+        tag = _tagkey(strand, r)
+        idx = q if strand > 0 else L - 1 - q
+        if r.get_tag("fn" if tag == "Xf" else "rn") < 3:
+            continue
+        keep = SR.decode_intervals(np.asarray(r.get_tag(tag)), L)
+        tot += 1; kept += bool(keep[idx])
+    assert tot > 100
+    assert kept / tot >= 0.99, (kept, tot)
+
+
+def test_regenerated_values_follow_the_null(setup):
+    """At stripped positions, regenerated z (with the same molecule offsets) matches the original values there:
+    body and slow tail quantiles."""
+    model = setup["model"]
+    strp, reg, orig = _recs(setup["stripped"]), _recs(setup["regen"]["s0"]), _recs(setup["bam"])
+    zo, zg = [], []
+    for s, g, o in zip(strp, reg, orig):
+        if s.is_supplementary:
+            continue
+        for (nm, ipd_o, pw_o, n, codes), (_, ipd_g, _, _, _) in zip(SR._strands(o), SR._strands(g)):
+            if ipd_o is None or n < 3:
+                continue
+            keep = SR.decode_intervals(np.asarray(s.get_tag("Xf" if nm == "f" else "Xr")), o.query_length)
+            so = SR.strand_obs(model, codes, ipd_o, pw_o, n)
+            m = ~keep & so["modelled"]
+            mu, var = model.expected(so["ctx"][m], np.full(m.sum(), n, float), "ipd")
+            zo.append(so["z"][m])
+            zg.append((np.log1p(codec.decode(ipd_g[m])) - so["off_ipd"] - mu) / np.sqrt(var))
+    zo, zg = np.concatenate(zo), np.concatenate(zg)
+    assert zo.size > 1e5
+    for q in (0.1, 0.5, 0.9, 0.99):
+        assert abs(np.quantile(zo, q) - np.quantile(zg, q)) < 0.15, (q, np.quantile(zo, q), np.quantile(zg, q))
+
+
+def test_intervals_and_gaps_unit():
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        keep = rng.random(500) < 0.1
+        assert np.array_equal(SR.decode_intervals(SR.encode_intervals(keep), 500), keep)
+    k = np.zeros(100, bool); k[10:20] = k[40:50] = k[95:] = True
+    g = SR._close_gaps(k, 30)
+    assert g[20:40].all() and not g[50:95].any() and g.sum() == k.sum() + 20
+
+
+def test_raw_frame_arrays_round_trip(setup):
+    """Revio on SMRT Link 12.0 wrote raw frames (B,S): kept values stay uint16 and exact, the rest is drawn."""
+    model, law = setup["model"], setup["law"]
+    r = [x for x in _recs(setup["bam"]) if not x.is_supplementary][3]
+    raw = {t: np.minimum(codec.decode(np.asarray(r.get_tag(t))), 951).astype(np.uint16) for t in SR.KIN}
+    for t, v in raw.items():
+        r.set_tag(t, array.array("H", v.tolist()))
+    SR.strip_record(r, model, law)
+    assert np.asarray(r.get_tag("Xi")).dtype == np.uint16
+    keep = SR.decode_intervals(np.asarray(r.get_tag("Xf")), r.query_length)
+    SR.regenerate_record(r, model, NL.Sampler(law), seed=0)
+    out = np.asarray(r.get_tag("fi"))
+    assert out.dtype == np.uint16 and np.array_equal(out[keep], raw["fi"][keep])
+
+
+def test_capped_values_are_kept(setup):
+    model, law = setup["model"], setup["law"]
+    r = [x for x in _recs(setup["bam"]) if not x.is_supplementary][7]
+    fi = np.asarray(r.get_tag("fi")).copy(); fi[1500] = 255; fi[2600] = 255
+    r.set_tag("fi", array.array("B", fi.tolist()))
+    SR.strip_record(r, model, law)
+    keep = SR.decode_intervals(np.asarray(r.get_tag("Xf")), r.query_length)
+    assert keep[1500] and keep[2600]

@@ -1,0 +1,355 @@
+"""Strip and regenerate HiFi kinetics (Analysis/LongRead/KineticScan/Design_v4_StripRegenerate.md).
+
+Strip keeps the original kinetics only where the read-context model does not explain them. Everything else is
+removed, and can be regenerated later as draws from the model. Decisions (Juan, 2026-11-13):
+  - Q1: context comes from the read's own sequence, so this works on unaligned and aligned BAMs and needs no
+    reference.
+  - Q3: fi/ri/fp/rp are removed. Kept values go into sparse end-user tags, and the @RG DS kinetics keys are
+    removed, so a stripped BAM declares itself kinetics-free.
+  - Q4: supplementary/secondary records' kinetics are dropped; they are copies of the primary's.
+  - Q5: ±10 CG mask (the model's own cg_mask).
+  - Capped values (code 255, IPD or PW) are always kept.
+
+Per-strand layout, orientation-free. For a record, N = native read sequence (SEQ, reverse-complemented if the
+record is reverse-aligned). The forward strand is fi/fp, base i, context N[i-A..i+A]. The reverse strand is ri/rp,
+index j as stored, context revcomp(N)[j-A..j+A]. This equals sitectx.iter_clean_obs(context="read") on aligned
+records (tests/test_stripregen.py).
+
+Tags on a stripped record:
+  Xf / Xr  B,I  kept intervals of the forward / reverse arrays: skip,length pairs, skip counted from the end of the
+                previous interval (MM style)
+  Xi / Xj  B,C or B,S  kept IPD values, forward / reverse, in the original encoding
+  Xp / Xq  B,C or B,S  kept PW values
+  Xm       B,f  per strand (forward then reverse): present (0 empty, 1 codec V1, 2 raw frames), IPD offset,
+                PW offset, theta, flagged count
+  Xs       Z    "supplementary" or "secondary": kinetics dropped; regenerate from the primary (SA tag)
+  Xg       Z    regenerated records only: "regenerated:<seed>"
+"""
+from __future__ import annotations
+
+import array
+import hashlib
+from typing import Dict, Optional, Tuple
+
+import numpy as np
+
+from . import codec, molscore as MS, nulllaw as NL, sitectx as S, sitemodel as M
+
+KIN = ("fi", "ri", "fp", "rp")
+STRIP_TAGS = ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xm", "Xs")
+_COMP = np.array([3, 2, 1, 0] + [255] * 252, np.uint8)
+DEFAULTS = dict(tau=1e-3, pad=10, gap=50, min_passes=3)
+
+
+def _rc_codes(c: np.ndarray) -> np.ndarray:
+    return _COMP[c[::-1]]
+
+
+def native_codes(rec) -> np.ndarray:
+    q = S.encode_seq(rec.query_sequence)
+    return _rc_codes(q) if rec.is_reverse else q
+
+
+def windows(codes: np.ndarray, A: int) -> Tuple[np.ndarray, np.ndarray]:
+    """(ctx rows for every base, modelled mask): ctx is (L, 2A+1); modelled = full window inside the read and
+    all ACGT. Rows that are not modelled hold placeholder 0s."""
+    L = codes.size
+    ctx = np.zeros((L, 2 * A + 1), np.uint8)
+    ok = np.zeros(L, bool)
+    if L >= 2 * A + 1:
+        q = np.arange(A, L - A)
+        w = codes[q[:, None] + np.arange(-A, A + 1)[None, :]]
+        good = (w <= 3).all(1)
+        ctx[q[good]] = w[good]
+        ok[q[good]] = True
+    return ctx, ok
+
+
+def _array(rec, t):
+    if not rec.has_tag(t):
+        return None
+    v = rec.get_tag(t)
+    return np.asarray(v)
+
+
+def _kin_dtype(a: np.ndarray) -> str:
+    return "H" if a.dtype.itemsize >= 2 else "B"           # raw frames (B,S) or codec V1 (B,C)
+
+
+def _to_frames(a: np.ndarray) -> np.ndarray:
+    return a.astype(np.float64) if a.dtype.itemsize >= 2 else codec.decode(a).astype(np.float64)
+
+
+def _capped(a: np.ndarray) -> np.ndarray:
+    return (a == 255) if a.dtype.itemsize == 1 else (a >= codec.MAX_FRAMES)
+
+
+def strand_obs(model: M.ExpectedModel, codes: np.ndarray, ipd: np.ndarray, pw: np.ndarray, n: int):
+    """Everything the keep rule needs for one strand: ctx, modelled, censored, cg, z, z_pw, offsets."""
+    A = model.A
+    ctx, ok = windows(codes, A)
+    cens = _capped(ipd) | _capped(pw)
+    y_ipd = np.log1p(_to_frames(ipd)); y_pw = np.log1p(_to_frames(pw))
+    cg = np.zeros(codes.size, bool)
+    cg[ok] = M.cg_mask(ctx[ok])
+    out = dict(ctx=ctx, modelled=ok, censored=cens, cg=cg, y_ipd=y_ipd, y_pw=y_pw, n=n,
+               z=np.full(codes.size, np.nan), z_pw=np.full(codes.size, np.nan),
+               off_ipd=0.0, off_pw=0.0, mu=None)
+    m = ok
+    if m.sum() == 0:
+        return out
+    o = dict(ctx=ctx[m], y_ipd=y_ipd[m], y_pw=y_pw[m], n=n, censored=cens[m], pos=np.flatnonzero(m))
+    sz = MS.strand_z(model, o)
+    out["z"][m] = sz["z"]; out["z_pw"][m] = sz["z_pw"]
+    out["off_ipd"] = float(sz["offset"]); out["off_pw"] = float(sz["offset_pw"])
+    return out
+
+
+def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.ndarray, int]:
+    """The keep rule (Design_v4 §4). Returns (kept mask, number of flagged tested positions). so["tested"] is set.
+    A tested position is flagged if ANY of the four one-sided p-values (IPD slow and fast, PW slow and fast) is
+    below tau, so the nominal flag rate is about 4 * tau."""
+    L = so["modelled"].size
+    tested = so["modelled"] & ~so["cg"] & ~so["censored"]
+    so["tested"] = tested
+    keep = ~tested                                          # unmodelled, CG mask, capped: always kept (rule 1)
+    flag = np.zeros(L, bool)
+    if tested.any():
+        t = np.flatnonzero(tested)
+        z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
+        nvec = np.full(t.size, so["n"], float)
+        nb = np.full(t.size, M.pass_bin(int(so["n"])))
+        p = np.minimum.reduce([
+            model.slow_p(ctx, z, nvec),
+            NL.p_value(law, "ipd", "fast", z, nb),
+            NL.p_value(law, "pw", "slow", zp, nb),
+            NL.p_value(law, "pw", "fast", zp, nb)])
+        flag[t] = p < tau
+    if flag.any():
+        # pad flagged positions by +-pad
+        f = np.flatnonzero(flag)
+        d = np.zeros(L + 1, np.int64)
+        np.add.at(d, np.clip(f - pad, 0, L), 1)
+        np.add.at(d, np.clip(f + pad + 1, 0, L), -1)
+        keep |= np.cumsum(d)[:L] > 0
+    keep = _close_gaps(keep, gap)
+    return keep, int(flag.sum())
+
+
+def _close_gaps(keep: np.ndarray, gap: int) -> np.ndarray:
+    """Fill stripped runs shorter than `gap` that lie between two kept runs."""
+    if gap <= 0 or not keep.any():
+        return keep
+    k = keep.copy()
+    idx = np.flatnonzero(np.diff(np.concatenate([[0], keep.astype(np.int8), [0]])))
+    starts, ends = idx[0::2], idx[1::2]                     # kept runs [s, e)
+    for e, s2 in zip(ends[:-1], starts[1:]):
+        if s2 - e < gap:
+            k[e:s2] = True
+    return k
+
+
+def encode_intervals(keep: np.ndarray) -> np.ndarray:
+    idx = np.flatnonzero(np.diff(np.concatenate([[0], keep.astype(np.int8), [0]])))
+    starts, ends = idx[0::2], idx[1::2]
+    out = np.empty(2 * starts.size, np.uint32)
+    prev = 0
+    for i, (s, e) in enumerate(zip(starts, ends)):
+        out[2 * i] = s - prev; out[2 * i + 1] = e - s; prev = e
+    return out
+
+
+def decode_intervals(iv: np.ndarray, L: int) -> np.ndarray:
+    keep = np.zeros(L, bool)
+    pos = 0
+    iv = np.asarray(iv, np.int64)
+    for i in range(0, iv.size, 2):
+        pos += iv[i]; keep[pos:pos + iv[i + 1]] = True; pos += iv[i + 1]
+    return keep
+
+
+def _strands(rec):
+    """[(name, ipd, pw, npass, codes)] for the forward (fi/fp) and reverse (ri/rp) arrays; ipd/pw None if empty."""
+    codes = native_codes(rec)
+    L = codes.size
+    out = []
+    for name, it, pt, nt, c in (("f", "fi", "fp", "fn", codes), ("r", "ri", "rp", "rn", _rc_codes(codes))):
+        ipd, pw = _array(rec, it), _array(rec, pt)
+        n = int(rec.get_tag(nt)) if rec.has_tag(nt) else 0
+        present = ipd is not None and pw is not None and ipd.size == L == pw.size and L > 0
+        out.append((name, ipd if present else None, pw if present else None, n, c))
+    return out
+
+
+def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
+                 min_passes=DEFAULTS["min_passes"]) -> Dict:
+    """Strip one record in place. Returns stats."""
+    st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0)
+    if not any(rec.has_tag(t) for t in KIN):
+        return st
+    if rec.is_supplementary or rec.is_secondary:
+        for t in KIN:
+            if rec.has_tag(t):
+                rec.set_tag(t, None)
+        rec.set_tag("Xs", "supplementary" if rec.is_supplementary else "secondary", "Z")
+        return st
+    xm = []
+    for name, ipd, pw, n, codes in _strands(rec):
+        ivtag, itag, ptag = ("Xf", "Xi", "Xp") if name == "f" else ("Xr", "Xj", "Xq")
+        if ipd is None:
+            rec.set_tag(ivtag, array.array("I", [])); xm += [0, 0, 0, 1, 0]
+            continue
+        L = ipd.size
+        if n < min_passes:
+            keep, nflag, so = np.ones(L, bool), 0, dict(off_ipd=0.0, off_pw=0.0)   # untested: keep it all
+            so["tested"] = np.zeros(L, bool)
+        else:
+            so = strand_obs(model, codes, ipd, pw, n)
+            keep, nflag = keep_mask(model, law, so, tau, pad, gap)
+        dt = _kin_dtype(ipd)
+        rec.set_tag(ivtag, array.array("I", encode_intervals(keep).tolist()))
+        rec.set_tag(itag, array.array(dt, ipd[keep].tolist()))
+        rec.set_tag(ptag, array.array(dt, pw[keep].tolist()))
+        xm += [2 if dt == "H" else 1, so["off_ipd"], so["off_pw"], 1.0, nflag]
+        st["bases"] += L; st["kept"] += int(keep.sum()); st["flagged"] += nflag; st["strands"] += 1
+        st["tested"] += int(so["tested"].sum()); st["always_kept"] += int(L - so["tested"].sum())
+    rec.set_tag("Xm", array.array("f", xm))
+    for t in KIN:
+        rec.set_tag(t, None)
+    return st
+
+
+def _rng(fingerprint: str, qname: str, strand: str, seed: int) -> np.random.Generator:
+    h = hashlib.sha256(f"{fingerprint}|{qname}|{strand}|{seed}".encode()).digest()
+    return np.random.default_rng(int.from_bytes(h[:8], "little"))
+
+
+def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, max_tries=8):
+    """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx."""
+    k = ctx.shape[0]
+    nb = M.pass_bin(int(n))
+    nvec = np.full(k, n, float)
+    mu, var = model.expected(ctx, nvec, "ipd")
+    mup, varp = model.expected(ctx, nvec, "pw")
+    fi = np.empty(k); fp = np.empty(k)
+    todo = np.arange(k)
+    for _ in range(max_tries):
+        zi, zp = sampler.draw(rng, nb, todo.size)
+        a = np.expm1(mu[todo] + off_ipd + np.sqrt(var[todo]) * zi)
+        b = np.expm1(mup[todo] + off_pw + np.sqrt(varp[todo]) * zp)
+        fi[todo], fp[todo] = a, b
+        # stripped positions were never at the cap (capped values are kept): redraw draws that land on it
+        bad = (np.rint(a) >= codec.MAX_FRAMES) | (np.rint(b) >= codec.MAX_FRAMES)
+        todo = todo[bad]
+        if todo.size == 0:
+            break
+    fi[todo] = np.minimum(fi[todo], codec.MAX_FRAMES - 8); fp[todo] = np.minimum(fp[todo], codec.MAX_FRAMES - 8)
+    return np.clip(fi, 0, None), np.clip(fp, 0, None)
+
+
+def regenerate_record(rec, model, sampler, seed: int, primary=None) -> Dict:
+    """Restore full kinetics on one stripped record in place. Supplementary/secondary records need their
+    stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws)."""
+    st = dict(bases=0, regenerated=0)
+    if rec.has_tag("Xs"):
+        if primary is None:
+            raise ValueError(f"{rec.query_name}: {rec.get_tag('Xs')} record needs its primary to regenerate")
+        p = _copy_record(primary)
+        regenerate_record(p, model, sampler, seed)
+        for t in KIN:
+            if p.has_tag(t):
+                v = p.get_tag(t); rec.set_tag(t, array.array(_arr_code(v), list(v)))
+        rec.set_tag("Xs", None)
+        rec.set_tag("Xg", f"regenerated:{seed}", "Z")
+        return st
+    if not rec.has_tag("Xm"):
+        return st
+    xm = np.asarray(rec.get_tag("Xm"), float).reshape(2, 5)
+    codes = native_codes(rec)
+    L = codes.size
+    for si, (name, ivtag, itag, ptag, out_i, out_p, ntag) in enumerate((
+            ("f", "Xf", "Xi", "Xp", "fi", "fp", "fn"), ("r", "Xr", "Xj", "Xq", "ri", "rp", "rn"))):
+        present = xm[si, 0] > 0
+        if not present:
+            rec.set_tag(out_i, array.array("B", [])); rec.set_tag(out_p, array.array("B", []))
+        else:
+            c = codes if name == "f" else _rc_codes(codes)
+            keep = decode_intervals(np.asarray(rec.get_tag(ivtag)), L)
+            kv_i = np.asarray(rec.get_tag(itag)); kv_p = np.asarray(rec.get_tag(ptag))
+            raw = xm[si, 0] == 2
+            dt = np.uint16 if raw else np.uint8
+            ipd = np.zeros(L, dt); pw = np.zeros(L, dt)
+            ipd[keep] = kv_i; pw[keep] = kv_p
+            strip = ~keep
+            if strip.any():
+                n = int(rec.get_tag(ntag))
+                ctx, ok = windows(c, model.A)
+                if not ok[strip].all():
+                    raise ValueError(f"{rec.query_name}: stripped position without a model context")
+                rng = _rng(model.fingerprint, rec.query_name, name, seed)
+                f_i, f_p = _draw_frames(model, sampler, rng, ctx[strip], n, xm[si, 1], xm[si, 2])
+                if raw:
+                    ipd[strip] = np.rint(f_i).astype(np.uint16); pw[strip] = np.rint(f_p).astype(np.uint16)
+                else:
+                    ipd[strip] = codec.encode(f_i); pw[strip] = codec.encode(f_p)
+                st["regenerated"] += int(strip.sum())
+            code = "H" if raw else "B"
+            rec.set_tag(out_i, array.array(code, ipd.tolist()))
+            rec.set_tag(out_p, array.array(code, pw.tolist()))
+            st["bases"] += L
+        rec.set_tag(ivtag, None); rec.set_tag(itag, None); rec.set_tag(ptag, None)
+    rec.set_tag("Xm", None)
+    rec.set_tag("Xg", f"regenerated:{seed}", "Z")
+    return st
+
+
+def _arr_code(v) -> str:
+    return v.typecode if hasattr(v, "typecode") else ("H" if np.asarray(v).dtype.itemsize >= 2 else "B")
+
+
+def _copy_record(rec):
+    import pysam
+    return pysam.AlignedSegment.from_dict(rec.to_dict(), rec.header)
+
+
+# ---------------- header ----------------
+def strip_header(hdr: Dict, pg: Dict, co: str) -> Tuple[Dict, Dict]:
+    """New header dict with kinetics items removed from every @RG DS, a @PG line and a @CO line.
+    Returns (header, removed) where removed maps RG ID -> the DS items taken out (restored on regeneration)."""
+    removed = {}
+    for rg in hdr.get("RG", []):
+        ds = rg.get("DS")
+        if not ds:
+            continue
+        items = ds.split(";")
+        kin = [x for x in items if x.startswith("Ipd:") or x.startswith("PulseWidth:")]
+        if kin:
+            removed[rg["ID"]] = kin
+            rg["DS"] = ";".join(x for x in items if x not in kin)
+    hdr.setdefault("PG", []).append(pg)
+    co_items = [co] + [f"kineticscan-strip-ds\tRG={k}\tremoved={';'.join(v)}" for k, v in removed.items()]
+    hdr.setdefault("CO", []).extend(co_items)
+    return hdr, removed
+
+
+def regen_header(hdr: Dict, pg: Dict) -> Dict:
+    restore = {}
+    for c in hdr.get("CO", []):
+        if c.startswith("kineticscan-strip-ds\t"):
+            f = dict(x.split("=", 1) for x in c.split("\t")[1:])
+            restore[f["RG"]] = f["removed"].split(";")
+    for rg in hdr.get("RG", []):
+        if rg["ID"] in restore and rg.get("DS") is not None:
+            items = rg["DS"].split(";")
+            # PacBio order: READTYPE first, then the base-feature manifest
+            rg["DS"] = ";".join(items[:1] + restore[rg["ID"]] + items[1:])
+    hdr["CO"] = [c for c in hdr.get("CO", []) if not c.startswith("kineticscan-strip-ds\t")]
+    hdr.setdefault("PG", []).append(pg)
+    return hdr
+
+
+def strip_params_from_header(hdr: Dict) -> Optional[Dict]:
+    for c in hdr.get("CO", []):
+        if c.startswith("kineticscan-strip\t"):
+            return dict(x.split("=", 1) for x in c.split("\t")[1:])
+    return None

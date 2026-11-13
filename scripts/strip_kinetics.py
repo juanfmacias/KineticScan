@@ -1,0 +1,73 @@
+#!/usr/bin/env python
+"""Strip HiFi kinetics that the read-context model explains (kineticscan.stripregen; Design_v4).
+
+  strip_kinetics.py --in HIFI.bam --out STRIPPED.bam --model PREFIX [--nulllaw PREFIX.nulllaw.json]
+                    [--tau 1e-3 --pad 10 --gap 50 --min-passes 3]
+
+Works on unaligned or aligned BAMs (all records, file order kept; the output is indexed if the input is
+coordinate-sorted). The model must be a read-context model (train_sitemodel.py --context read) with a null law
+(fit_nulllaw.py). Writes STRIPPED.bam and STRIPPED.bam.strip.json (counts, sizes, provenance). Regenerate with
+regenerate_kinetics.py.
+"""
+import argparse, json, os, sys, time
+import pysam
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--model", required=True); ap.add_argument("--nulllaw", default=None)
+    for k, v in SR.DEFAULTS.items():
+        ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
+    ap.add_argument("--allow-model-mismatch", action="store_true")
+    ap.add_argument("--allow-reference-context", action="store_true",
+                    help="testing only: accept a reference-context model")
+    a = ap.parse_args()
+    model = M.ExpectedModel(a.model, molpause=False)
+    if model.context != "read" and not a.allow_reference_context:
+        sys.exit(f"{a.model} is a {model.context}-context model; strip needs a read-context model (Design_v4 Q1)")
+    law_path = a.nulllaw or a.model + ".nulllaw.json"
+    law = NL.load(model, law_path)
+    rgs = S.bam_read_groups(a.inp)[0]
+    compat = M.check_compatible(model, rgs, a.min_passes, a.allow_model_mismatch)
+    prov = S.provenance(a.inp, dict(vars(a), compatibility=compat, **M.model_provenance(model)))
+    t0 = time.time()
+    with pysam.AlignmentFile(a.inp, "rb", check_sq=False) as b:
+        hdr = b.header.to_dict()
+        sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"
+        pg = dict(ID=f"kineticscan-strip.{len(hdr.get('PG', []))}", PN="kineticscan-strip",
+                  VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
+        co = "\t".join(["kineticscan-strip", f"model={os.path.abspath(a.model)}",
+                        f"fingerprint={model.fingerprint}", f"context={model.context}",
+                        f"nulllaw={os.path.abspath(law_path)}", f"tau={a.tau}", f"pad={a.pad}", f"gap={a.gap}",
+                        f"min_passes={a.min_passes}", f"mask=cg_within_+-{model.A}", "capped=kept"])
+        hdr, removed = SR.strip_header(hdr, pg, co)
+        tot = dict(records=0, supplementary_or_secondary=0, bases=0, kept=0, flagged=0, strands=0, tested=0,
+                   always_kept=0)
+        with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
+            for rec in b.fetch(until_eof=True):
+                tot["records"] += 1
+                if rec.is_supplementary or rec.is_secondary:
+                    tot["supplementary_or_secondary"] += 1
+                st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes)
+                for k in st:
+                    tot[k] += st[k]
+                o.write(rec)
+    if sorted_:
+        pysam.index(a.out)
+    tot["kept_fraction"] = tot["kept"] / max(tot["bases"], 1)
+    tot["always_kept_fraction"] = tot["always_kept"] / max(tot["bases"], 1)      # CG mask, unmodelled, capped
+    tot["flag_rate_of_tested"] = tot["flagged"] / max(tot["tested"], 1)       # nominal about 4 * tau
+    tot["bytes_in"] = os.path.getsize(a.inp); tot["bytes_out"] = os.path.getsize(a.out)
+    tot["size_ratio"] = tot["bytes_out"] / max(tot["bytes_in"], 1)
+    tot["seconds"] = round(time.time() - t0, 1)
+    tot["ds_removed"] = removed
+    S.write_json(dict(stats=tot, provenance=prov), a.out + ".strip.json")
+    print(json.dumps(tot, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main()

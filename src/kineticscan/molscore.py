@@ -71,7 +71,8 @@ def strand_z(model: M.ExpectedModel, o: Dict) -> Dict[str, np.ndarray]:
     y = o["y_ipd"] - off
     sd = np.sqrt(var)
     return dict(n=n, mu=mu, sd=sd, y=y, resid=y - mu, z=(y - mu) / sd,
-                z_pw=(o["y_pw"] - offp - mup) / np.sqrt(varp), offset=off, cg=M.cg_mask(o["ctx"]))
+                z_pw=(o["y_pw"] - offp - mup) / np.sqrt(varp), offset=off, offset_pw=offp,
+                cg=M.cg_mask(o["ctx"]))
 
 
 def molecule_obs(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: int,
