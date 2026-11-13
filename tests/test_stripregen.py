@@ -273,3 +273,30 @@ def test_roundtrip_compare_runs_and_synthetic_passes_quantiles(setup):
     assert r["restrip_flag_rate"]["rate"] < 0.002         # conditional regeneration: ~0 (offsets recomputed differ slightly)
     for name in ("quantiles", "acf", "context", "strands", "zhist"):
         assert os.path.getsize(f"{out}.{name}.tsv") > 0
+
+
+def test_orphan_supplementary_is_stripped_as_its_own_record(setup, tmp_path):
+    """A slice can hold a supplementary record whose primary starts outside it (first real-data run, chr20:40-45
+    Mb). Its kinetics must then travel with it: stripped like a primary, regenerated on its own, kept values exact."""
+    recs = _recs(setup["bam"])
+    sup = [r for r in recs if r.is_supplementary][0]
+    keep_recs = [r for r in recs if not (r.query_name == sup.query_name and not r.is_supplementary)]
+    path = str(tmp_path / "orphan.bam")
+    with pysam.AlignmentFile(setup["bam"]) as b:
+        hdr = b.header
+    with pysam.AlignmentFile(path, "wb", header=hdr) as o:
+        for r in keep_recs:
+            o.write(r)
+    pysam.index(path)
+    st, rg = str(tmp_path / "orphan.stripped.bam"), str(tmp_path / "orphan.regen.bam")
+    _run("strip_kinetics.py", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"),
+         "--allow-model-mismatch")
+    js = json.load(open(st + ".strip.json"))["stats"]
+    assert js["supplementary_kept_own"] == 1 and js["supplementary_dropped"] == 0
+    _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0")
+    s_rec = [r for r in _recs(st) if r.is_supplementary][0]
+    g_rec = [r for r in _recs(rg) if r.is_supplementary][0]
+    assert not s_rec.has_tag("Xs") and s_rec.has_tag("Xm")
+    keep = SR.decode_intervals(np.asarray(s_rec.get_tag("Xf")), sup.query_length)
+    assert np.array_equal(np.asarray(sup.get_tag("fi"))[keep], np.asarray(g_rec.get_tag("fi"))[keep])
+    assert len(g_rec.get_tag("ri")) == len(sup.get_tag("ri"))

@@ -18,16 +18,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR  # noqa: E402
 
 
-def find_primary(bam, rec):
-    for ent in rec.get_tag("SA").rstrip(";").split(";"):
-        rname, pos = ent.split(",")[:2]
-        pos = int(pos) - 1
-        for r in bam.fetch(rname, max(0, pos), pos + 1):
-            if r.query_name == rec.query_name and not r.is_supplementary and not r.is_secondary:
-                return r
-    return None
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
@@ -60,7 +50,7 @@ def main():
                     tot["supplementary_or_secondary"] += 1
                     if lookup is None:
                         sys.exit(f"{rec.query_name}: supplementary record in an unsorted/unindexed BAM")
-                    prim = find_primary(lookup, rec)
+                    prim = SR.find_primary(lookup, rec)
                 st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]))
                 for k in st:
                     tot[k] += st[k]

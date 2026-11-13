@@ -45,17 +45,25 @@ def main():
                         f"nulllaw={os.path.abspath(law_path)}", f"tau={a.tau}", f"pad={a.pad}", f"gap={a.gap}",
                         f"min_passes={a.min_passes}", f"mask=cg_within_+-{model.A}", "capped=kept"])
         hdr, removed = SR.strip_header(hdr, pg, co)
-        tot = dict(records=0, supplementary_or_secondary=0, bases=0, kept=0, flagged=0, strands=0, tested=0,
-                   always_kept=0)
+        tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
+                   bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0)
+        # a supplementary's kinetics are dropped only if its primary is in this input with identical arrays
+        lookup = pysam.AlignmentFile(a.inp, "rb") if (sorted_ and b.has_index()) else None
         with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
             for rec in b.fetch(until_eof=True):
                 tot["records"] += 1
+                drop = False
                 if rec.is_supplementary or rec.is_secondary:
                     tot["supplementary_or_secondary"] += 1
-                st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes)
+                    prim = SR.find_primary(lookup, rec)
+                    drop = prim is not None and SR.same_kinetics(prim, rec)
+                    tot["supplementary_dropped" if drop else "supplementary_kept_own"] += 1
+                st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)
+        if lookup is not None:
+            lookup.close()
     if sorted_:
         pysam.index(a.out)
     tot["kept_fraction"] = tot["kept"] / max(tot["bases"], 1)

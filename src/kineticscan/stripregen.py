@@ -6,7 +6,9 @@ removed, and can be regenerated later as draws from the model. Decisions (Juan, 
     reference.
   - Q3: fi/ri/fp/rp are removed. Kept values go into sparse end-user tags, and the @RG DS kinetics keys are
     removed, so a stripped BAM declares itself kinetics-free.
-  - Q4: supplementary/secondary records' kinetics are dropped; they are copies of the primary's.
+  - Q4: supplementary/secondary records' kinetics are dropped WHEN their primary is in the same input with identical
+    arrays (checked at strip time through the SA tag); otherwise (a slice or a filtered BAM without the primary)
+    the record is stripped like a primary, so nothing is lost. Found on the first real-data slice, 2026-11-13.
   - Q5: ±10 CG mask (the model's own cg_mask).
   - Capped values (code 255, IPD or PW) are always kept.
 
@@ -183,13 +185,36 @@ def _strands(rec):
     return out
 
 
+def find_primary(bam, rec):
+    """The primary record of rec's read in an indexed BAM, located through rec's SA tag; None if absent."""
+    if bam is None or not rec.has_tag("SA"):
+        return None
+    for ent in rec.get_tag("SA").rstrip(";").split(";"):
+        rname, pos = ent.split(",")[:2]
+        pos = int(pos) - 1
+        try:
+            it = bam.fetch(rname, max(0, pos), pos + 1)
+        except ValueError:
+            continue
+        for r in it:
+            if r.query_name == rec.query_name and not r.is_supplementary and not r.is_secondary:
+                return r
+    return None
+
+
+def same_kinetics(a, b) -> bool:
+    return all(a.has_tag(t) and b.has_tag(t) and list(a.get_tag(t)) == list(b.get_tag(t)) for t in KIN)
+
+
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
-                 min_passes=DEFAULTS["min_passes"]) -> Dict:
-    """Strip one record in place. Returns stats."""
+                 min_passes=DEFAULTS["min_passes"], drop_copy: bool = True) -> Dict:
+    """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
+    drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
+    otherwise it is stripped like a primary."""
     st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0)
     if not any(rec.has_tag(t) for t in KIN):
         return st
-    if rec.is_supplementary or rec.is_secondary:
+    if (rec.is_supplementary or rec.is_secondary) and drop_copy:
         for t in KIN:
             if rec.has_tag(t):
                 rec.set_tag(t, None)
