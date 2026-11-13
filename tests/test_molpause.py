@@ -79,6 +79,21 @@ def test_correction_uses_other_half(het):
     assert np.unique(o["theta"][sel & (h == 1)]).size == 1
 
 
+def test_theta_is_the_other_halfs_estimate():
+    # Audit A9: the test above would pass even if each observation got its OWN half's
+    # theta (the leakage it should guard against). Here half 0 pauses a lot and half 1
+    # never: half-0 observations must get the LOW (half-1) estimate and vice versa.
+    prior = dict(sigma=0.9, phi=1.0)
+    pos = np.arange(0, 4000)
+    h = MP.half_of(pos)
+    z = np.zeros(pos.size); eb = np.full(pos.size, 0.01)
+    z[(h == 0) & (pos % 10 == 0)] = 5.0
+    th = MP.cross_theta(pos, z, eb, prior)
+    t0, t1 = MP.theta_by_half(pos, z, eb, prior)
+    assert t0 > 3 * t1
+    assert np.allclose(th[h == 0], t1) and np.allclose(th[h == 1], t0)
+
+
 def test_prior_accounts_for_clustering(het):
     # pauses extend with prob 0.4 (mean run 1.67 bases): band counts within a
     # molecule are over-dispersed, phi > 1, and the prior must not absorb that

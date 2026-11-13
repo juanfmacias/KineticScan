@@ -136,7 +136,11 @@ def finalize(st: Dict[str, np.ndarray], model: M.ExpectedModel,
     info = dict(tau2_ipd=float(tau2), tau2_pw=float(tau2_pw),
                 null_center=null.center, null_scale=null.scale, null_df=null.df,
                 n_sites=int(z.size), n_testable=int(testable.sum()),
-                n_cg_context=int(cg.sum()), min_depth=min_depth)
+                n_cg_context=int(cg.sum()), min_depth=min_depth,
+                # audit A8: q is BH within this call. The sites TSV holds every site's p,
+                # so scripts/merge_bh.py pools regions exactly. Each region's p is
+                # calibrated to that region's own empirical null and tau^2.
+                bh_scope="this call (region)")
     return {"sites": st, "info": info}
 
 

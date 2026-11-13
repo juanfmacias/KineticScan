@@ -47,6 +47,7 @@ import pysam
 from . import sitectx as S
 from . import sitemodel as M
 from . import molpause as MP
+from . import bhmerge as BHM
 from .score import EmpiricalNull, benjamini_hochberg
 
 
@@ -173,12 +174,16 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
                 # estimates the false slow tail at the same |z|
                 tail_slow_gt4=int((test & (z > t)).sum()),
                 tail_fast_lt4=int((test & (z < 2 * null.center - t)).sum()),
-                fdr=fdr, p_kind="pause-tail one-sided" if tail_model else "scaled-t two-sided")
+                fdr=fdr, p_kind="pause-tail one-sided" if tail_model else "scaled-t two-sided",
+                # audit A8: q is BH within this call; p_ecdf lets bhmerge pool regions exactly
+                bh_scope="this call (region)", p_ecdf=BHM.p_ecdf(p[test]),
+                p_ecdf_edges="bhmerge.P_EDGES (10**arange(-30, 0, 0.25))")
     if sites is not None:
         sh = np.isfinite(sites["q"]) & (sites["q"] <= fdr)
         info.update(site_tests=int(np.isfinite(sites["p"]).sum()), site_hits=int(sh.sum()),
                     site_paused_total=int(sites["n_paused"].sum()),
-                    site_expected_total=float(np.nansum(sites["expected"])))
+                    site_expected_total=float(np.nansum(sites["expected"])),
+                    site_p_ecdf=BHM.p_ecdf(sites["p"]))
     return {"obs": res, "info": info, "sites": sites}
 
 

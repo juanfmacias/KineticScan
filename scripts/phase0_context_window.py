@@ -14,6 +14,7 @@ Usage:
       [--threads 8] [--max-k 10]
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -32,14 +33,25 @@ def log(msg):
 def _one(args):
     bam, ref, chrom, A, frac, mp, seed, out_dir = args
     path = os.path.join(out_dir, f"sample.{chrom}.npz")
-    if os.path.exists(path):
-        return chrom, path, None
+    side = path[:-4] + ".params.json"
+    key = dict(bam=os.path.abspath(bam), ref=os.path.abspath(ref), chrom=chrom, A=A, frac=frac,
+               min_passes=mp, seed=seed)
+    # audit A11: reuse a cached sample only if it was drawn with exactly these
+    # parameters (the cache used to be reused whatever --A/--frac/--seed were)
+    if os.path.exists(path) and os.path.exists(side):
+        with open(side) as fh:
+            cached = json.load(fh)
+        if cached.get("key") == key:
+            return chrom, path, dict(cached.get("stats") or {}, reused_cache=True)
     t = time.time()
     o = S.sample_region(bam, ref, chrom, A=A, frac=frac, min_passes=mp, seed=seed)
     st = o.pop("stats")
     np.savez(path + ".tmp.npz", **o)
     os.replace(path + ".tmp.npz", path)
     st["n_obs"] = int(o["y_ipd"].size); st["seconds"] = round(time.time() - t, 1)
+    with open(side + ".tmp", "w") as fh:
+        json.dump(dict(key=key, stats=st), fh)
+    os.replace(side + ".tmp", side)
     return chrom, path, st
 
 
