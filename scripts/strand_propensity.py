@@ -29,6 +29,7 @@ from kineticscan import sitectx as S, sitemodel as M, molpause as MP  # noqa: E4
 OFFS = list(range(-3, 4))
 MIN_OVL = 2000
 DISTS = [1, 2, 5, 10, 20, 50]
+WIN = 1000
 
 
 def strand_records(bam, ref, model, prior, chrom, start, end, rc, rqmap):
@@ -199,6 +200,18 @@ def main():
         for g in range(3):
             for qi in range(QB):
                 fh.write(f"{names[g]}\t{(qi + 0.5) / QB}\t{KQ[g, qi]}\t{EQ[g, qi]}\n")
+    # ---- (f) length scale: pause-band K, E in WIN-bp reference windows along each strand
+    # (added after the first run showed interleaved halves agree, r 0.85, but early/late
+    # halves of the read barely do, r 0.23: propensity drifts along the strand)
+    with open(os.path.join(a.outdir, "windows.tsv"), "w") as fh:
+        fh.write("region\tread\tstrand\twin_start\tK\tE\tn_obs\n")
+        for d in recs:
+            w = (d["pos"] // WIN) * WIN
+            for ws in np.unique(w):
+                m = w == ws
+                if m.sum() >= WIN // 4:
+                    fh.write(f"{d['region']}\t{d['read']}\t{d['strand']}\t{int(ws)}\t{int(d['band'][m].sum())}\t"
+                             f"{float(d['eb'][m].sum())}\t{int(m.sum())}\n")
     prov = S.provenance(a.bam, dict(model=a.model, regions=a.regions, min_overlap=MIN_OVL,
                                     molpause_prior=prior, band=MP.BAND, half_block=MP.HALF_BLOCK))
     S.write_json(MP.json_safe(dict(n_strands=len(recs), n_pairs=len(prow), provenance=prov)),
