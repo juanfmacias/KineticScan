@@ -100,8 +100,11 @@ sbatch scripts/score_molecules.sbatch $BAM $REF $M chr20:10000000-12000000 $D/mo
 - **BH runs within each call**, so q depends on the region's size.
 - **Genome-wide scoring is not wired up yet**: there is no manifest and Slurm-array driver and no merged BH
   (audit follow-up).
-- **Region edges:** per-molecule offsets are currently computed on the part of each read inside the region,
-  so results near a region edge depend on chunking (audit finding 1).
+- **Region edges:** since commit 15aa93e (audit A1), every read overlapping the region is used whole for its
+  speed offset and pause propensity, and only in-region positions are returned. Results do not depend on
+  chunking. Outputs made before 15aa93e do not have this property.
+- **Not tested:** CG (a CG anywhere in ±10 bp, the training rule; audit A3) and capped IPD (952 frames;
+  reported, flagged, not tested; audit A2).
 
 **4. (Experimental) slow segments.** Train the segment null genome-wide (23 min, 16 CPUs; run 50930597), then
 score:
@@ -151,4 +154,7 @@ context's own pausing, given this strand's pause propensity.
   - `molpause.py`: per-strand pause correction
 - **Scripts:** `scripts/README.md` classifies every script as pipeline, diagnostic or inherited (unaligned path).
 - **Tests:** `tests/` (`synth_aligned.py` is the synthetic aligned-BAM generator), run on a compute node:
-  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 64 tests pass at commit 34e881d.
+  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 69 tests pass at commit 15aa93e.
+
+**Real-data outputs and `HG01081_s4.sitemodel.v2.molpause.json` predate 15aa93e (the A1–A3 fix).** Refit
+molpause (step 2) before scoring with the current code.

@@ -22,7 +22,7 @@ damage and non-CpG chemical modifications**, per base, per molecule, from
 - **Unaligned track (inherited, below):** the original design from unaligned reads, the `kineticscan` CLI. It is
   not used by the aligned track. `scripts/README.md` says which scripts belong to which track.
 
-The whole suite is 64 tests at commit 34e881d. Run it on a compute node, not the login node:
+The whole suite is 69 tests at commit 15aa93e (audit fix A1–A3). Run it on a compute node, not the login node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
 
 ## Current state of the unaligned track (as inherited; not updated since June 2026)
