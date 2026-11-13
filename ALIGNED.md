@@ -1,0 +1,154 @@
+# KineticScan aligned track: from an aligned HiFi BAM to per-base calls
+
+State as of 2026-11-12. Owner: longread-engineer.
+- **Design and results:** in the ELN, `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`
+  (index: `README.md` there).
+- **Known problems** found by the 2026-11-12 audit are listed in
+  `Analysis/LongRead/KineticScan/Audit_2026-11-12_AlignedTrack.md`. Read it before trusting outputs.
+
+## What it does
+Juan's goal: *take an aligned BAM and determine which bases have non-background kinetics*, where background is
+**the kinetics expected for that base's sequence context**.
+
+An **observation** is one base of one strand of one molecule (CCS read). Only clean observations are used:
+exact reference match over ±A = 10 bp, at least 3 passes on that strand.
+
+1. **Expected value from sequence.** A lookup table gives the mean log IPD for each 12-base context
+   (IPD offsets −9..+2) and the mean log PW for each 10-base context (−8..+1). Thin contexts back off to shorter
+   ones.
+2. **Noise.** Variance = κ_context · (a / passes + b), fitted genome-wide.
+3. **Molecule speed.** Each (read, strand) is shifted by its median deviation, as kineticsTools does.
+4. **The pause tail.** Real per-molecule deviations are heavy on the slow side: polymerase pausing. The slow-side
+   distribution of z is measured genome-wide up to 8 SD and extrapolated beyond. It is scaled by each context's
+   own pause propensity (9-base context) and by pass count. The p-value is one-sided: slower than this context's
+   pausing.
+5. **Per-strand pause propensity (molpause).** Strands differ about 14-fold in moderate pausing (3.5–6 SD) but
+   not in large events. The p-value is scaled by `c(z) + (1 − c(z))·θ_strand`, where θ is estimated from the
+   strand's other half (200-bp blocks).
+
+Three tracks are built from these z and p values:
+
+| track | question | test | script |
+|---|---|---|---|
+| **sites** | is this base unusual in the molecules covering it (pooled mean)? | scaled-t empirical null (DECISIONS #3), two-sided, BH | `score_sites.py` |
+| **molecules** | is this base unusual in this one molecule? | pause-tail p (one-sided), BH; plus a per-site pause-excess Poisson test | `score_molecules.py` |
+| **segments** (experimental) | is a run of bases in one molecule-strand slow throughout? | capped-z windows, genome-wide null, Simes per tile, BH over tiles | `score_segments.py` |
+
+CG contexts are scored and flagged but never tested: their expectation is untrained, and CpG is a control only.
+Methylation calls belong to methylation-specialist.
+
+## Validation status (what is and is not shown)
+| claim | evidence | ELN entry |
+|---|---|---|
+| context expectation fits | held-out R² 0.216 (IPD), 0.464 (PW), genome-wide | Train_v2 |
+| noise law has the right shape | robust SD of z 0.93–0.95, flat across noise level and passes | Visualize_v2_HowItWorks §3 |
+| per-molecule p calibrated | held-out regions: p ≤ x happens 1.0–1.3× as often as x for x in 1e-4–1e-1, within strand-propensity thirds | Visualize_PausePropensity §3 |
+| detects implanted events | synthetic only: site shifts, single-molecule events, segments | SiteScorer_v0, MolScore_v0, Design_v2, Design_v3 |
+| sees real template chemistry | aggregate only: CG contexts have a heavier slow tail than CG-free ones | Visualize_v2_HowItWorks §7 |
+| strand orientation | passed on the aligned data (context-reversal control) | Phase0_Context_Window |
+| **detects real events** | **not shown**: 0 calls on chr20:10–12 Mb; no positive control yet | Score_v2 |
+| **CpG positive control (SPEC §11.3)** | **not run on the aligned track** (MM/ML present on 88% of reads) | none |
+
+## Inputs
+- **Aligned BAM** from pbmm2 `--preset HIFI --sort`. Do not use `--strip`: fi/ri/fp/rp/fn/rn must survive.
+  - HG01081 s4 was aligned with `Code/LongRead/HG01081_Revio_s4/align.sbatch` (pbmm2 26.1.99, `pbtools` conda
+    env). Juan's Jasmine benchmarks used pbmm2 v1.13.1 with the same preset and reference family. The version
+    differs; the preset and the tag handling do not.
+  - Check that the tags survived: `Code/LongRead/HG01081_Revio_s4/postalign_checks.sh`.
+- **Reference FASTA**, the one aligned to: `/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa`.
+- **Environment:** `KineticScan/.venv` (Python). Call `.venv/bin/python` explicitly; the venv's own shebangs
+  are stale (beacon ISS-228). All steps are pure Python, so any node class works.
+- **Chemistry:** recorded from the BAM read groups into every output (BINDINGKIT, SEQUENCINGKIT,
+  BASECALLERVERSION), along with ccs/primrose/pbmm2 versions from @PG. **It is not checked when a model trained
+  on one BAM scores another** (audit finding).
+
+## Steps, as run for HG01081 s4 (all through sbatch; never `--time`)
+Set the variables once:
+```bash
+KS=/scratch/twlab/Juan/Alberts_Code/KineticScan
+D=/scratch/twlab/Juan/LongRead_Data/HG01081
+BAM=$D/aligned/HG01081.m84046_230707_205716_s4.chm13.bam
+REF=/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
+M=$D/sitemodel/HG01081_s4.sitemodel.v2
+```
+
+**1. Train the context model (v2)**, 2 h 16 min, 6 CPUs, 87 GB peak. Run 50927442:
+```bash
+cd $KS && sbatch --cpus-per-task=6 --mem=160G scripts/train_sitemodel.sbatch $BAM $REF $M --spec v2
+```
+Writes `$M.npz` and `$M.json`: context means and κ, pass law, molecule-normalization means, the pause tail and
+held-out R². **The `--spec` default is v1. Always pass `--spec v2`** (audit finding).
+
+**2. Fit the per-strand pause correction**, about 3 min, on the 8 regions below. Run 50932049 (inline
+`--wrap`; there is no sbatch file for this step yet):
+```bash
+FIT=chr1:50000000-51000000,chr2:100000000-101000000,chr5:60000000-61000000,chr7:30000000-31000000,chr11:80000000-81000000,chr14:70000000-71000000,chr17:40000000-41000000,chr20:10000000-11000000
+sbatch -p general -c 1 --mem 24G -J ks_molpause_fit --wrap "cd $KS && .venv/bin/python scripts/fit_molpause.py --bam $BAM --ref $REF --model $M --regions $FIT"
+```
+Writes `$M.molpause.json`. From then on `ExpectedModel` loads it automatically, and every molecule-track p
+includes the correction. Validate on regions **not** used to fit (run 50932301):
+```bash
+VAL=chr3:80000000-81000000,chr8:60000000-61000000,chr12:50000000-51000000,chr20:11000000-12000000
+sbatch -p general -c 1 --mem 32G -J ks_molpause_val --wrap "cd $KS && .venv/bin/python scripts/validate_molpause.py --bam $BAM --ref $REF --model $M --regions $VAL --outdir $D/explainer/molpause_validation"
+```
+
+**3. Score a region**, minutes per 2 Mb, 1 CPU:
+```bash
+sbatch scripts/score_sites.sbatch     $BAM $REF $M chr20:10000000-12000000 $D/sitescore/HG01081_s4.v2.chr20_10-12Mb
+sbatch scripts/score_molecules.sbatch $BAM $REF $M chr20:10000000-12000000 $D/molscore/HG01081_s4.v2.chr20_10-12Mb
+```
+- **BH runs within each call**, so q depends on the region's size.
+- **Genome-wide scoring is not wired up yet**: there is no manifest and Slurm-array driver and no merged BH
+  (audit follow-up).
+- **Region edges:** per-molecule offsets are currently computed on the part of each read inside the region,
+  so results near a region edge depend on chunking (audit finding 1).
+
+**4. (Experimental) slow segments.** Train the segment null genome-wide (23 min, 16 CPUs; run 50930597), then
+score:
+```bash
+sbatch scripts/train_segnull.sbatch $BAM $REF $M
+sbatch scripts/score_segments.sbatch $BAM $REF $M chr20:10000000-12000000 $D/segscore/HG01081_s4.v2.chr20_10-12Mb
+```
+The segment null predates molpause and is not checked against the model it was built for (audit finding).
+
+## Outputs
+Every TSV starts with `##` lines: the command parameters and `provenance=` JSON. The provenance holds the
+BAM, its read groups (chemistry), its @PG programs, the KineticScan commit and dirty flag, the Slurm job and
+the host. Each `.json` holds the same provenance plus run diagnostics.
+
+- **`<out>.sites.tsv.gz`** (sites track), one row per (position, read strand):
+  - `pos` (0-based); `read_strand`, the strand whose polymerase measured it; `template_strand`, its opposite
+  - `read_base`; `context` (the read-oriented model context); `cg_context` (1 = not tested)
+  - `depth` (molecules), `mean_passes`
+  - `ipd_ratio` (observed/expected) and `d_ipd`
+  - `z_ipd`, `p`, `q`
+  - `z_pw`; `q_het` (heterogeneity across molecules)
+- **`<out>.molevents.tsv.gz`** (molecules track): every observation with p ≤ 1e-3, plus CG rows with z > 5.
+  - position, strand and base columns, as in sites
+  - `molecule` (read name), `qpos`, `passes`
+  - `z_ipd`, `z_pw`
+  - `censored` (IPD at the 952-frame cap), `cg`
+  - `p`, `q`, `hit`
+  - `other_strand_z`: the same molecule's other strand at this position; slow on one strand only looks
+    damage-like (DECISIONS #10)
+  - `site_depth`, `site_hits`: whether other molecules are hits here too
+- **`<out>.sitepause.tsv.gz`** (molecules track): sites with pause-excess p ≤ 1e-3. Columns `depth`,
+  `n_paused` (molecules with z ≥ 4), `expected` (from context pause rates), `p`, `q`.
+- **`<out>.segments.tsv.gz`** (segments track): one row per called segment.
+  - extent, molecule, passes
+  - mean and max IPD z, mean PW z
+  - best window p, tile q
+  - other-strand mean z; number of other molecules with an overlapping segment
+
+What a call means: `q ≤ 0.05` within that output. For the molecules track, that means slower than this sequence
+context's own pausing, given this strand's pause propensity.
+
+## Code map
+- **Library:** `src/kineticscan/`
+  - `sitectx.py`: clean observations, strand mapping, contexts, provenance
+  - `sitemodel.py`: training and `ExpectedModel`
+  - `sitescore.py`, `molscore.py`, `segscore.py`: the three tracks
+  - `molpause.py`: per-strand pause correction
+- **Scripts:** `scripts/README.md` classifies every script as pipeline, diagnostic or inherited (unaligned path).
+- **Tests:** `tests/` (`synth_aligned.py` is the synthetic aligned-BAM generator), run on a compute node:
+  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 64 tests pass at commit 34e881d.

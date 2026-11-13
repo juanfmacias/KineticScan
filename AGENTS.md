@@ -10,8 +10,23 @@ damage and non-CpG chemical modifications**, per base, per molecule, from
 (masked from output, used to measure the detection floor). Full goal & scope:
 `SPEC.md` §1.
 
-## Current state (what exists vs. what to build)
-Implemented, tested (`python -m pytest tests/` → all green, 17 tests):
+## Two tracks (updated 2026-11-12, longread-engineer)
+- **Aligned track (current work):** an aligned HiFi BAM goes in; per-base calls against the kinetics expected
+  for each base's sequence context come out. Juan's goal, 2026-11-11. Everything about it is in
+  **`ALIGNED.md`**: what it does, validation status, exact commands, outputs and code map. Its design and
+  results are in the ELN, `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/` (index:
+  `README.md`), and known problems in `Audit_2026-11-12_AlignedTrack.md` there.
+  - Modules: `sitectx`, `sitemodel`, `sitescore`, `molscore`, `molpause`, `segscore`.
+  - Tests: `test_sitectx`, `test_sitemodel`, `test_sitescore`, `test_molscore`, `test_tailmodel`,
+    `test_molpause`, `test_segscore`.
+- **Unaligned track (inherited, below):** the original design from unaligned reads, the `kineticscan` CLI. It is
+  not used by the aligned track. `scripts/README.md` says which scripts belong to which track.
+
+The whole suite is 64 tests at commit 34e881d. Run it on a compute node, not the login node:
+`srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
+
+## Current state of the unaligned track (as inherited; not updated since June 2026)
+Implemented, tested (at the time: 17 tests):
 - `src/kineticscan/codec.py` — codec-V1 decode/encode (SPEC §2.3)
 - `reader.py` — uBAM → forward/reverse kinetic streams, correct orientation (§6)
 - `model.py` — parametric k-mer context model: backoff, per-context μ & variance,
@@ -86,4 +101,4 @@ report the 5mC Δ (the detection floor). These findings gate the design.
 5. ✅ IPD-fold floor reporting (in `cpg-control`); ✅ `spike-eval` harness
    (`tests/test_spike.py`) — real per-lesion numbers still need spike-in data.
 Validate against SPEC §11 at each step; keep the synthetic harness green
-(`python -m pytest tests/` → 17 passed).
+(`python -m pytest tests/`; 17 passed when this section was written, 64 with the aligned track).

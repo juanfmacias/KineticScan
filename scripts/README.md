@@ -1,0 +1,39 @@
+# scripts/: what each file is
+
+Three kinds of script share this folder:
+- **pipeline:** produces an artefact that later steps or results depend on.
+- **diagnostic:** one-off analyses behind an ELN entry; their outputs are figures and tables, not inputs.
+- **inherited:** the older *unaligned* path, by the previous author (June 2026). Its sbatch files set
+  `--time`, which the current project rules forbid; they are kept as they were.
+
+For the aligned track, the order of use and the exact commands are in `../ALIGNED.md`.
+
+## Aligned track: pipeline (longread-engineer, Nov 2026)
+| script | wrapper | does | output |
+|---|---|---|---|
+| `train_sitemodel.py` | `train_sitemodel.sbatch` | trains the context expectation; `--spec v2` adds molecule normalization and the pause tail | `<model>.npz/.json` |
+| `fit_molpause.py` | none (run with `sbatch --wrap`) | fits the per-strand pause correction on listed regions | `<model>.molpause.json` |
+| `validate_molpause.py` | none (`--wrap`) | held-out calibration, with and without the correction | `calib.tsv`, `provenance.json` |
+| `score_sites.py` | `score_sites.sbatch` | sites track for one region | `.sites.tsv.gz`, `.json` |
+| `score_molecules.py` | `score_molecules.sbatch` | molecules track plus site pause-excess test for one region | `.molevents.tsv.gz`, `.sitepause.tsv.gz`, `.json` |
+| `train_segnull.py` | `train_segnull.sbatch` | genome-wide background for the segment statistic (experimental) | `<model>.segnull.npz/.json` |
+| `score_segments.py` | `score_segments.sbatch` | slow-segment calls for one region (experimental) | `.segments.tsv.gz`, `.json` |
+
+## Aligned track: diagnostic (behind ELN entries)
+| script | ELN entry |
+|---|---|
+| `phase0_context_window.py` (+ `.sbatch`) | Phase0_Context_Window_HG01081_s4 |
+| `scorer_synth_diag.py` | SiteScorer_v0_Synthetic_Validation |
+| `molscore_synth_diag.py` | MolScore_v0_chr20_HG01081_s4 |
+| `diag_tail_v2dev.py` | Design_v2 (pause-tail diagnosis during development; copied from LongRead_Data/scratch, which is where it ran) |
+| `explainer_figdata.py` | Visualize_v2_HowItWorks_chr20_HG01081_s4 |
+| `pause_heterogeneity.py` | Visualize_PausePropensity_HG01081_s4 §1–2 |
+| `strand_propensity.py` | Visualize_StrandPropensity_Hypotheses_HG01081_s4 |
+
+## Inherited: unaligned path (Albert, June 2026)
+`align_pbmm2.sbatch`, `full_align.sbatch`, `subset_align.sbatch`, `conda_pbtools.sbatch`, `inspect_bam.py`,
+`subsample_bam.py`, `phase0_real.sbatch`, `floor_real.sbatch`, `mmml_control_real.sbatch`,
+`score_region.sbatch`, `footprint_scan.sbatch`, `footprint_enrichment.py`, `viz_region.py`.
+They serve the `kineticscan` CLI (`train`, `score`, `score-patches`, `cpg-control`, `spike-eval`) described in
+`../README.md` and `../SPEC.md`. The aligned track does not use them. The BAM it uses was aligned by
+`/scratch/twlab/Juan/Alberts_Code/Code/LongRead/HG01081_Revio_s4/align.sbatch`, not by `align_pbmm2.sbatch`.
