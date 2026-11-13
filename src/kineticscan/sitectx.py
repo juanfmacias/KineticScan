@@ -345,8 +345,9 @@ def bam_read_groups(bam_path: str):
     return rg, [{"ID": p.get("ID"), "PN": p.get("PN"), "VN": p.get("VN")} for p in h.get("PG", [])]
 
 
-def provenance(bam_path: str, params: Dict) -> Dict:
-    rg, pg = bam_read_groups(bam_path)
+def provenance(bam_path: Optional[str], params: Dict) -> Dict:
+    """bam_path may be None for outputs made from the reference alone."""
+    rg, pg = bam_read_groups(bam_path) if bam_path else ([], [])
     root = provenance_scope()
     try:
         commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"],
@@ -356,7 +357,7 @@ def provenance(bam_path: str, params: Dict) -> Dict:
         dirty = bool(st)
     except OSError:
         commit, dirty, st = "unknown", True, []
-    return {"bam": os.path.abspath(bam_path), "read_groups": rg, "programs": pg,
+    return {"bam": os.path.abspath(bam_path) if bam_path else None, "read_groups": rg, "programs": pg,
             "kineticscan_commit": commit, "kineticscan_dirty": dirty,
             "kineticscan_dirty_files": [s[3:] for s in st][:50],
             "slurm_job_id": os.environ.get("SLURM_JOB_ID"),

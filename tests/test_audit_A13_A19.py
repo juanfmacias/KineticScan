@@ -196,3 +196,35 @@ def test_cpg_local_aggregate_runs(v2, tmp_path):
     assert loc["n_local_obs"] == 2 * st["n_d"]
     assert set(loc["gate"]["criteria"]) == {"L1_delta_positive_p_lt_1e3", "L2_both_strands_positive_p_lt_1e3",
                                             "L3_oe_trend_decreasing", "L4_concordance_positive"}
+
+
+# ---- CG mask fraction (Juan 2026-11-13): the sweep's w = 10 row is exactly the scorers' cg_mask rule
+def test_cg_mask_fraction_matches_cg_mask_rule():
+    import importlib.util
+    from kineticscan import sitectx as S
+    spec = importlib.util.spec_from_file_location("cgf", os.path.join(ROOT, "scripts", "cg_mask_fraction.py"))
+    cgf = importlib.util.module_from_spec(spec); spec.loader.exec_module(cgf)
+    rng = np.random.default_rng(3)
+    seq = "".join(rng.choice(list("ACGT"), 3000, p=[.3, .2, .2, .3])) + "NNNN" + "".join(rng.choice(list("ACGT"), 500))
+    c = cgf.chrom_counts(seq, 10)
+    rc = S.encode_seq(seq.upper())
+    A = 10
+    brute = {w: 0 for w in cgf.WIDTHS}; bp = bm = 0
+    for p in range(len(seq)):
+        if seq[p] not in "ACGT":
+            continue
+        for w in cgf.WIDTHS:
+            win = seq[max(0, p - w):p + w + 1]
+            brute[w] += "CG" in win
+        bp += "CG" in seq[max(0, p - 9):p + 3]
+        bm += "CG" in seq[max(0, p - 2):p + 10]
+    for w in cgf.WIDTHS:
+        assert c[f"sym_{w}"] == brute[w], w
+    assert c["model_plus"] == bp and c["model_minus"] == bm
+    # and w = A agrees with the library's own rule on interior positions
+    p = np.arange(A, 3000 - A)
+    ctx = np.stack([rc[q - A:q + A + 1] for q in p])
+    lib = M.cg_mask(ctx)
+    win = np.array(["CG" in seq[q - A:q + A + 1] for q in p])
+    assert (lib == win).all()
+    assert c["acgt"] == len(seq) - 4 and c["n_window"] > 0
