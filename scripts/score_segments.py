@@ -25,13 +25,19 @@ def main():
     ap.add_argument("--model", required=True); ap.add_argument("--region", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--min-passes", type=int, default=3); ap.add_argument("--fdr", type=float, default=0.05)
+    ap.add_argument("--allow-model-mismatch", action="store_true",
+                    help="score even if chemistry/min-passes differ from the model's training (recorded)")
     a = ap.parse_args()
     chrom, rng = a.region.split(":"); start, end = (int(v.replace(",", "")) for v in rng.split("-"))
     model = M.ExpectedModel(a.model)
-    null = SG.SegNull(a.model + ".segnull")
+    null = SG.SegNull(a.model + ".segnull", model)          # refuses a null built for another model (A4)
+    compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], a.min_passes,
+                                a.allow_model_mismatch)     # audit A5
     prov = S.provenance(a.bam, dict(model=a.model, segnull=a.model + ".segnull", region=a.region,
                                     min_passes=a.min_passes, fdr=a.fdr, scales=list(SG.SEG_W),
-                                    cap=SG.CAP, tile=SG.TILE, stride=SG.STRIDE, extent_p=SG.EXTENT_P))
+                                    cap=SG.CAP, tile=SG.TILE, stride=SG.STRIDE, extent_p=SG.EXTENT_P,
+                                    segnull_fingerprint=null.meta.get("model_fingerprint"),
+                                    compatibility=compat, **M.model_provenance(model)))
     with pysam.FastaFile(a.ref) as fa:
         rc = S.encode_seq(fa.fetch(chrom, 0, fa.get_reference_length(chrom)))
     stats = {}

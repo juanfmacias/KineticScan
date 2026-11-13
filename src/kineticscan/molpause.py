@@ -206,6 +206,33 @@ def json_safe(obj):
     return obj
 
 
+def save(meta: Dict, prefix: str) -> str:
+    """Write <prefix>.molpause.json, stamped with the model's fingerprint, so that
+    ExpectedModel refuses it for any other or retrained model (audit A4)."""
+    from . import sitemodel as M
+    meta = dict(meta, model_fingerprint=M.fingerprint(prefix))
+    path = prefix + ".molpause.json"
+    with open(path, "w") as fh:
+        json.dump(json_safe(meta), fh, indent=1, default=float)
+    return path
+
+
+def parse_regions(regions) -> List:
+    out = []
+    for r in (regions.split(",") if isinstance(regions, str) else regions or []):
+        chrom, rng = r.split(":"); s, e = (int(v.replace(",", "")) for v in rng.split("-"))
+        out.append((chrom, s, e))
+    return out
+
+
+def overlapping(regions_a, regions_b) -> List[str]:
+    """Pairs of regions (chrom:start-end, half-open) that share any base (audit A7:
+    held-out validation must not touch the regions the correction was fitted on)."""
+    A, B = parse_regions(regions_a), parse_regions(regions_b)
+    return [f"{ca}:{sa}-{ea} overlaps {cb}:{sb}-{eb}" for ca, sa, ea in A for cb, sb, eb in B
+            if ca == cb and sa < eb and sb < ea]
+
+
 def load(prefix: str):
     try:
         with open(prefix + ".molpause.json") as fh:

@@ -169,6 +169,7 @@ def train_null(bam: str, ref: str, model_prefix: str, chroms: List[str], threads
     meta["windows_by_pass_bin"] = by_pass[:, :, 0].tolist()
     meta["stats"] = stats
     meta["model"] = model_prefix
+    meta["model_fingerprint"] = M.fingerprint(model_prefix)      # audit A4
     return dict(meta=meta, S=S_all, hist=hist)
 
 
@@ -179,9 +180,13 @@ def save_null(res: Dict, prefix: str, provenance: Dict) -> None:
 
 
 class SegNull:
-    def __init__(self, prefix: str):
+    def __init__(self, prefix: str, model: "M.ExpectedModel" = None):
         with open(prefix + ".json") as fh:
             self.meta = json.load(fh)
+        # audit A4: refuse a null built for another (or a retrained) model
+        if model is not None and self.meta.get("model_fingerprint") != model.fingerprint:
+            raise ValueError(f"{prefix} was built for model {self.meta.get('model_fingerprint')!r}, "
+                             f"not {model.fingerprint}; rebuild it (scripts/train_segnull.py)")
         z = np.load(prefix + ".npz")
         self.S = z["S"]
         self.scales = self.meta["scales"]

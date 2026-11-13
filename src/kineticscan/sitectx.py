@@ -321,26 +321,42 @@ def split_by_block(pos: np.ndarray, block: int = 100_000, seed: int = 0) -> np.n
 # --------------------------------------------------------------------------- #
 # Provenance (role invariant: chemistry + ccs/basecaller + producing job)
 # --------------------------------------------------------------------------- #
-def provenance(bam_path: str, params: Dict) -> Dict:
+CHEMISTRY_KEYS = ("READTYPE", "BINDINGKIT", "SEQUENCINGKIT", "BASECALLERVERSION", "FRAMERATEHZ")
+
+
+def provenance_scope() -> str:
+    """The KineticScan tree whose state `kineticscan_dirty` reports: library,
+    scripts, tests and docs. Until the 2026-11-12 audit (A6) only src/kineticscan
+    was checked, so an edited script never marked its outputs dirty."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def bam_read_groups(bam_path: str):
+    """Read groups of a BAM with the chemistry fields of their DS tag."""
     with pysam.AlignmentFile(bam_path, "rb") as bam:
         h = bam.header.to_dict()
     rg = []
     for g in h.get("RG", []):
         ds = dict(kv.split("=", 1) for kv in g.get("DS", "").split(";") if "=" in kv)
         rg.append({"ID": g.get("ID"), "PU": g.get("PU"), "LB": g.get("LB"),
-                   **{k: ds.get(k) for k in ("READTYPE", "BINDINGKIT", "SEQUENCINGKIT",
-                                             "BASECALLERVERSION", "FRAMERATEHZ")}})
-    pg = [{"ID": p.get("ID"), "PN": p.get("PN"), "VN": p.get("VN")} for p in h.get("PG", [])]
-    here = os.path.dirname(os.path.abspath(__file__))
+                   **{k: ds.get(k) for k in CHEMISTRY_KEYS}})
+    return rg, [{"ID": p.get("ID"), "PN": p.get("PN"), "VN": p.get("VN")} for p in h.get("PG", [])]
+
+
+def provenance(bam_path: str, params: Dict) -> Dict:
+    rg, pg = bam_read_groups(bam_path)
+    root = provenance_scope()
     try:
-        commit = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"],
+        commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"],
                                 capture_output=True, text=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
-                               capture_output=True, text=True).stdout.strip() != ""
+        st = subprocess.run(["git", "-C", root, "status", "--porcelain", "--", "."],
+                            capture_output=True, text=True).stdout.splitlines()
+        dirty = bool(st)
     except OSError:
-        commit, dirty = "unknown", True
+        commit, dirty, st = "unknown", True, []
     return {"bam": os.path.abspath(bam_path), "read_groups": rg, "programs": pg,
             "kineticscan_commit": commit, "kineticscan_dirty": dirty,
+            "kineticscan_dirty_files": [s[3:] for s in st][:50],
             "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
             "host": os.uname().nodename, "params": params}
 

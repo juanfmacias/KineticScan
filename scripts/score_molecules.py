@@ -26,10 +26,15 @@ def main():
     ap.add_argument("--model", required=True); ap.add_argument("--region", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--min-passes", type=int, default=3); ap.add_argument("--fdr", type=float, default=0.05)
+    ap.add_argument("--allow-model-mismatch", action="store_true",
+                    help="score even if chemistry/min-passes differ from the model's training (recorded)")
     a = ap.parse_args()
     chrom, rng = a.region.split(":"); start, end = (int(v.replace(",", "")) for v in rng.split("-"))
     model = M.ExpectedModel(a.model)
-    prov = S.provenance(a.bam, dict(model=a.model, region=a.region, min_passes=a.min_passes, fdr=a.fdr))
+    compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], a.min_passes,
+                                a.allow_model_mismatch)                       # audit A5
+    prov = S.provenance(a.bam, dict(model=a.model, region=a.region, min_passes=a.min_passes, fdr=a.fdr,
+                                    compatibility=compat, **M.model_provenance(model)))   # audit A4
     res = MS.score_region(a.bam, a.ref, model, chrom, start, end, a.min_passes, a.fdr)
     o, info, rc = res["obs"], res["info"], res["rcodes"]
     z, hit, test = o["z_ipd"], o["hit"], np.isfinite(o["p"])

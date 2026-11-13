@@ -632,6 +632,66 @@ def cg_mask(ctx: np.ndarray) -> np.ndarray:
     return S.has_cg(ctx)
 
 
+def fingerprint(prefix: str) -> str:
+    """Short content hash of a trained model (its .json, which holds the training
+    provenance). Side files (molpause, segnull) and score outputs record it, so a
+    side file built for another or a retrained model is refused (audit A4)."""
+    import hashlib
+    with open(prefix + ".json", "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()[:16]
+
+
+def model_provenance(model: "ExpectedModel") -> Dict:
+    """What a score output must record about its model (audit A4): the model's
+    fingerprint and training BAM, and whether the per-strand pause correction was
+    applied (and which fit). Two p columns that mean different things can then
+    not be confused."""
+    mp = model.molpause
+    tp = model.meta.get("provenance", {})
+    return dict(model_fingerprint=model.fingerprint, model_training_bam=tp.get("bam"),
+                model_training_commit=tp.get("kineticscan_commit"),
+                model_min_passes=model.meta.get("min_passes"),
+                has_pause_tail=model.tail is not None, molpause_applied=mp is not None,
+                molpause=None if mp is None else dict(
+                    prior=mp.get("prior"), c=mp.get("c"), t=mp.get("t"),
+                    fit_regions=((mp.get("provenance") or {}).get("params") or {}).get("regions"),
+                    fit_job=(mp.get("provenance") or {}).get("slurm_job_id"),
+                    fit_commit=(mp.get("provenance") or {}).get("kineticscan_commit")))
+
+
+class ModelMismatch(ValueError):
+    pass
+
+
+def check_compatible(model: "ExpectedModel", bam_read_groups, min_passes: int,
+                     allow: bool = False) -> Dict:
+    """Audit A5: before scoring, the BAM must match the model's training data on
+    chemistry (every read group's READTYPE, BINDINGKIT, SEQUENCINGKIT,
+    BASECALLERVERSION, FRAMERATEHZ must equal one of the training BAM's), and
+    min_passes must be at least the model's (the pass law is fitted from there
+    on). Raises ModelMismatch unless allow=True; returns what was compared."""
+    keys = S.CHEMISTRY_KEYS
+    train_rg = (model.meta.get("provenance") or {}).get("read_groups") or []
+    train = {tuple(g.get(k) for k in keys) for g in train_rg}
+    probs = []
+    for g in bam_read_groups or []:
+        t = tuple(g.get(k) for k in keys)
+        if train and t not in train:
+            probs.append(f"read group {g.get('ID')}: {dict(zip(keys, t))} not in the model's "
+                         f"training chemistry {[dict(zip(keys, x)) for x in sorted(train, key=str)]}")
+    if bool(train) != bool(bam_read_groups):
+        probs.append(f"read groups present in {'model' if train else 'BAM'} but not in "
+                     f"{'BAM' if train else 'model'}: chemistry cannot be compared")
+    mmp = int(model.meta.get("min_passes", 3))
+    if min_passes < mmp:
+        probs.append(f"min_passes {min_passes} < the model's {mmp} (pass law not fitted below it)")
+    res = dict(checked_keys=list(keys), problems=probs, allowed_by_user=bool(allow and probs))
+    if probs and not allow:
+        raise ModelMismatch("model/BAM mismatch:\n  " + "\n  ".join(probs) +
+                            "\nRe-run with --allow-model-mismatch to score anyway (recorded in provenance).")
+    return res
+
+
 class ExpectedModel:
     """Load a trained model; give expected mean and variance for observations."""
 
@@ -659,10 +719,19 @@ class ExpectedModel:
                              f=z["tail_pass_factor"], window=t["window"])
         # per-molecule pause propensity (molpause.py), fitted after training and
         # stored beside the model; absent -> p is the population pause tail only
+        self.prefix = prefix
+        self.fingerprint = fingerprint(prefix)
         self.molpause = None
         if molpause and self.tail is not None and os.path.exists(prefix + ".molpause.json"):
             with open(prefix + ".molpause.json") as fh:
-                self.molpause = json.load(fh)
+                mp = json.load(fh)
+            # audit A4: a side file is applied only to the model it was fitted for
+            if mp.get("model_fingerprint") != self.fingerprint:
+                raise ValueError(
+                    f"{prefix}.molpause.json was fitted for model {mp.get('model_fingerprint')!r}, "
+                    f"not this model ({self.fingerprint}). Refit it (scripts/fit_molpause.py), or "
+                    f"load with molpause=False to score without the per-strand pause correction.")
+            self.molpause = mp
 
     def cells(self, ctx: np.ndarray, channel: str = "ipd", A: Optional[int] = None):
         """Cell index of each observation's context for `channel`."""

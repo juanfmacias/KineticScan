@@ -15,8 +15,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bam", required=True); ap.add_argument("--ref", required=True)
     ap.add_argument("--model", required=True); ap.add_argument("--regions", required=True)
+    ap.add_argument("--allow-model-mismatch", action="store_true",
+                    help="fit even if the BAM's chemistry differs from the model's training BAM")
     a = ap.parse_args()
     model = M.ExpectedModel(a.model, molpause=False)
+    compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], 3, a.allow_model_mismatch)  # audit A5
     fa = pysam.FastaFile(a.ref)
     groups = []
     for reg in a.regions.split(","):
@@ -26,9 +29,10 @@ def main():
         print(f"{time.strftime('%H:%M:%S')} {reg}: {len(g)} molecule-strands", flush=True)
         groups += g
     meta = MP.fit(groups)
-    meta["provenance"] = S.provenance(a.bam, dict(model=a.model, regions=a.regions))
-    with open(a.model + ".molpause.json", "w") as fh:
-        json.dump(MP.json_safe(meta), fh, indent=1, default=float)
+    meta["provenance"] = S.provenance(a.bam, dict(model=a.model, regions=a.regions,
+                                                  model_fingerprint=model.fingerprint,
+                                                  compatibility=compat))
+    MP.save(meta, a.model)      # stamped with the model fingerprint (audit A4)
     print(json.dumps({k: v for k, v in meta.items() if k != "provenance"}, default=float))
 
 

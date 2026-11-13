@@ -30,11 +30,16 @@ def main():
     ap.add_argument("--out", required=True, help="output prefix")
     ap.add_argument("--min-passes", type=int, default=3)
     ap.add_argument("--min-depth", type=int, default=3)
+    ap.add_argument("--allow-model-mismatch", action="store_true",
+                    help="score even if chemistry/min-passes differ from the model's training (recorded)")
     a = ap.parse_args()
     chrom, rng = a.region.split(":"); start, end = (int(v.replace(",", "")) for v in rng.split("-"))
     model = M.ExpectedModel(a.model)
+    compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], a.min_passes,
+                                a.allow_model_mismatch)                       # audit A5
     prov = S.provenance(a.bam, dict(model=a.model, region=a.region, min_passes=a.min_passes,
-                                     min_depth=a.min_depth))
+                                     min_depth=a.min_depth, compatibility=compat,
+                                     **M.model_provenance(model)))            # audit A4
     res = SC.score_region(a.bam, a.ref, model, chrom, start, end, a.min_passes, a.min_depth)
     s, info = res["sites"], res["info"]
     test = np.isfinite(s["p"])

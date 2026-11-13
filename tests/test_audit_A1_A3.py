@@ -32,8 +32,7 @@ def v2(tmp_path_factory):
     prefix = str(tmp / "model")
     meta = MP.fit(MP.collect_groups(bam, fa, M.ExpectedModel(prefix, molpause=False), "chrT", 0, 40_000, rc),
                   log=lambda *_: None)
-    with open(prefix + ".molpause.json", "w") as fh:
-        json.dump(MP.json_safe(meta), fh, default=float)
+    MP.save(meta, prefix)          # stamped with the model fingerprint (audit A4)
     return dict(bam=bam, fa=fa, rc=rc, model=M.ExpectedModel(prefix))
 
 

@@ -17,10 +17,20 @@ def main():
     ap.add_argument("--bam", required=True); ap.add_argument("--ref", required=True)
     ap.add_argument("--model", required=True); ap.add_argument("--regions", required=True)
     ap.add_argument("--outdir", required=True)
+    ap.add_argument("--allow-model-mismatch", action="store_true")
     a = ap.parse_args()
-    os.makedirs(a.outdir, exist_ok=True)
     m_off = M.ExpectedModel(a.model, molpause=False); m_on = M.ExpectedModel(a.model)
-    assert m_on.molpause is not None, "no <model>.molpause.json"
+    if m_on.molpause is None:
+        sys.exit("no <model>.molpause.json: fit it first (scripts/fit_molpause.py)")
+    # audit A7: held out means held out. Refuse regions that overlap the fit's.
+    fit_regions = ((m_on.molpause.get("provenance") or {}).get("params") or {}).get("regions")
+    if fit_regions is None:
+        sys.exit("molpause.json does not record its fit regions; cannot confirm the validation is held out")
+    ov = MP.overlapping(a.regions, fit_regions)
+    if ov:
+        sys.exit("validation regions overlap the molpause fit regions:\n  " + "\n  ".join(ov))
+    compat = M.check_compatible(m_on, S.bam_read_groups(a.bam)[0], 3, a.allow_model_mismatch)  # audit A5
+    os.makedirs(a.outdir, exist_ok=True)
     xs = np.logspace(-6, -1, 21)
     rows, summ = [], {}
     fa = pysam.FastaFile(a.ref)
@@ -53,7 +63,8 @@ def main():
         for r in rows:
             fh.write("\t".join(str(v) for v in r) + "\n")
     S.write_json(MP.json_safe(dict(summary=summ, molpause=m_on.molpause, provenance=S.provenance(
-        a.bam, dict(model=a.model, regions=a.regions)))), os.path.join(a.outdir, "provenance.json"))
+        a.bam, dict(model=a.model, regions=a.regions, fit_regions=fit_regions, compatibility=compat,
+                    **M.model_provenance(m_on))))), os.path.join(a.outdir, "provenance.json"))
 
 
 if __name__ == "__main__":
