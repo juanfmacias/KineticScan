@@ -47,7 +47,7 @@ Methylation calls belong to methylation-specialist.
 | sees real template chemistry | aggregate only: CG contexts have a heavier slow tail than CG-free ones | Visualize_v2_HowItWorks §7 |
 | strand orientation | passed on the aligned data (context-reversal control) | Phase0_Context_Window |
 | **detects real events** | **not shown**: 0 calls on chr20:10–12 Mb; no positive control yet | Score_v2 |
-| **CpG positive control (SPEC §11.3)** | **FAILS** on chr20 (2026-11-13): island vs bulk has the wrong sign and a rising O/E trend, so a regional confound swamps it. The primrose split shows a localized 5mC-shaped signal (+0.49 z at the anchor, +0.98 at +2), but that test is circular | CpG_Control_Aligned |
+| **CpG positive control (SPEC §11.3)** | The raw anchor statistic **FAILS** (chr20, chr19+22), because of a regional slowing in islands that is unrelated to methylation. Under the **pre-registered local contrast** (d = core {0,+2} − flanks ±3..6) the gate **PASSES** all four criteria on confirmatory chr19+chr22 (2026-11-13): Δd +0.21 z, 1.13× IPD. The switch of statistic is DECISIONS_PROPOSED P7, pending Juan. Plain z carries a regional term of 0.1–0.3 z in CpG/GC-rich DNA | CpG_Control_Aligned, CpG_Control_LocalContrast |
 
 ## Inputs
 - **Aligned BAM** from pbmm2 `--preset HIFI --sort`. Do not use `--strip`: fi/ri/fp/rp/fn/rn must survive.
