@@ -46,7 +46,8 @@ def main():
                         f"min_passes={a.min_passes}", f"mask=cg_within_+-{model.A}", "capped=kept"])
         hdr, removed = SR.strip_header(hdr, pg, co)
         tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
-                   bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0)
+                   bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
+                   why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, kept_by_flag=0)
         # a supplementary's kinetics are dropped only if its primary is in this input with identical arrays
         lookup = pysam.AlignmentFile(a.inp, "rb") if (sorted_ and b.has_index()) else None
         with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
@@ -69,6 +70,8 @@ def main():
     tot["kept_fraction"] = tot["kept"] / max(tot["bases"], 1)
     tot["always_kept_fraction"] = tot["always_kept"] / max(tot["bases"], 1)      # CG mask, unmodelled, capped
     tot["flag_rate_of_tested"] = tot["flagged"] / max(tot["tested"], 1)       # nominal about 4 * tau
+    tot["kept_breakdown_fraction_of_bases"] = {k: tot[k] / max(tot["bases"], 1) for k in
+                                               ("why_low_pass", "why_unmodelled", "why_cg", "why_capped", "kept_by_flag")}
     tot["bytes_in"] = os.path.getsize(a.inp); tot["bytes_out"] = os.path.getsize(a.out)
     tot["size_ratio"] = tot["bytes_out"] / max(tot["bytes_in"], 1)
     tot["seconds"] = round(time.time() - t0, 1)

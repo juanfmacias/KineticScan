@@ -211,7 +211,8 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary."""
-    st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0)
+    st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
+              why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, kept_by_flag=0)
     if not any(rec.has_tag(t) for t in KIN):
         return st
     if (rec.is_supplementary or rec.is_secondary) and drop_copy:
@@ -240,6 +241,13 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         xm += [2 if dt == "H" else 1, so["off_ipd"], so["off_pw"], 1.0, nflag]
         st["bases"] += L; st["kept"] += int(keep.sum()); st["flagged"] += nflag; st["strands"] += 1
         st["tested"] += int(so["tested"].sum()); st["always_kept"] += int(L - so["tested"].sum())
+        # why untested positions are kept (first reason that applies, in this order)
+        if n < min_passes:
+            st["why_low_pass"] += L
+        else:
+            um = ~so["modelled"]; cg = so["modelled"] & so["cg"]; cap = so["modelled"] & ~so["cg"] & so["censored"]
+            st["why_unmodelled"] += int(um.sum()); st["why_cg"] += int(cg.sum()); st["why_capped"] += int(cap.sum())
+            st["kept_by_flag"] += int((keep & so["tested"]).sum())
     rec.set_tag("Xm", array.array("f", xm))
     for t in KIN:
         rec.set_tag(t, None)
