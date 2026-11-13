@@ -59,8 +59,16 @@ Methylation calls belong to methylation-specialist.
 - **Environment:** `KineticScan/.venv` (Python). Call `.venv/bin/python` explicitly; the venv's own shebangs
   are stale (beacon ISS-228). All steps are pure Python, so any node class works.
 - **Chemistry:** recorded from the BAM read groups into every output (BINDINGKIT, SEQUENCINGKIT,
-  BASECALLERVERSION), along with ccs/primrose/pbmm2 versions from @PG. **It is not checked when a model trained
-  on one BAM scores another** (audit finding).
+  BASECALLERVERSION), along with ccs/primrose/pbmm2 versions from @PG.
+- **Model/BAM check (since 4f94b06, audit A5):** scoring and fitting stop if the BAM's read-group chemistry
+  (READTYPE, BINDINGKIT, SEQUENCINGKIT, BASECALLERVERSION, FRAMERATEHZ) differs from the model's training BAM, or
+  if `--min-passes` is below the model's. To score a different chemistry on purpose (for example a treated
+  library against a model trained on an untreated control of another kit), pass `--allow-model-mismatch`. The
+  mismatch is then recorded in the output's provenance, under `compatibility`.
+- **Side files (since 4f94b06, audit A4):** `<model>.molpause.json` and `<model>.segnull.*` record the
+  fingerprint of the model they were built for, and are refused for any other or retrained model. To score
+  without the per-strand correction, load with `molpause=False`. Every score output records
+  `model_fingerprint`, `molpause_applied` and the molpause fit's regions, job and commit.
 
 ## Steps, as run for HG01081 s4 (all through sbatch; never `--time`)
 Set the variables once:
@@ -86,7 +94,7 @@ FIT=chr1:50000000-51000000,chr2:100000000-101000000,chr5:60000000-61000000,chr7:
 sbatch -p general -c 1 --mem 24G -J ks_molpause_fit --wrap "cd $KS && .venv/bin/python scripts/fit_molpause.py --bam $BAM --ref $REF --model $M --regions $FIT"
 ```
 Writes `$M.molpause.json`. From then on `ExpectedModel` loads it automatically, and every molecule-track p
-includes the correction. Validate on regions **not** used to fit (run 50932301):
+includes the correction. Validate on regions **not** used to fit; since 4f94b06 the script refuses overlapping regions (audit A7). Run 50932301; after the A1–A3 fix, 50943729:
 ```bash
 VAL=chr3:80000000-81000000,chr8:60000000-61000000,chr12:50000000-51000000,chr20:11000000-12000000
 sbatch -p general -c 1 --mem 32G -J ks_molpause_val --wrap "cd $KS && .venv/bin/python scripts/validate_molpause.py --bam $BAM --ref $REF --model $M --regions $VAL --outdir $D/explainer/molpause_validation"
@@ -154,7 +162,10 @@ context's own pausing, given this strand's pause propensity.
   - `molpause.py`: per-strand pause correction
 - **Scripts:** `scripts/README.md` classifies every script as pipeline, diagnostic or inherited (unaligned path).
 - **Tests:** `tests/` (`synth_aligned.py` is the synthetic aligned-BAM generator), run on a compute node:
-  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 69 tests pass at commit 15aa93e.
+  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 81 tests pass at commit 4f94b06.
+
+**The side files on disk predate fingerprints (4f94b06)** and are refused until refit or stamped:
+`HG01081_s4.sitemodel.v2.molpause.json` and `HG01081_s4.sitemodel.v2.segnull.*`.
 
 **Real-data outputs and `HG01081_s4.sitemodel.v2.molpause.json` predate 15aa93e (the A1–A3 fix).** Refit
 molpause (step 2) before scoring with the current code.
