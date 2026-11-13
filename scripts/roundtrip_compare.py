@@ -33,7 +33,7 @@ def main():
     ap = argparse.ArgumentParser()
     for k in ("--orig", "--stripped", "--regen", "--regen2", "--model", "--out"):
         ap.add_argument(k, required=True)
-    ap.add_argument("--min-passes", type=int, default=3)
+    ap.add_argument("--min-passes", type=int, default=None, help="default: the strip's min_passes")
     ap.add_argument("--min-strand-pos", type=int, default=2000)
     ap.add_argument("--min-ctx", type=int, default=200)
     a = ap.parse_args()
@@ -41,6 +41,8 @@ def main():
     with pysam.AlignmentFile(a.stripped, check_sq=False) as b:
         sp = SR.strip_params_from_header(b.header.to_dict())
     law = NL.load(model, sp["nulllaw"]); tau = float(sp["tau"])
+    if a.min_passes is None:
+        a.min_passes = int(sp["min_passes"])
     A = model.A
     H = {s: {"ipd": _hist(), "pw": _hist()} for s in SETS}
     ctx_s = {s: np.zeros((3, K5)) for s in SETS}                      # n, sum y, sum y^2 per 5-mer

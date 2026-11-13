@@ -15,6 +15,10 @@ from kineticscan import sitemodel as M, nulllaw as NL  # noqa: E402
 
 class _Stub:
     tail = None; A = 10; fingerprint = "stub"; context = "reference"
+    pass_edges = M.PASS_EDGES; nb = M.NB
+
+    def pass_bin(self, n):
+        return M.pass_bin(int(n), self.pass_edges)
 
 
 def _acc_from_draws(zi_by_half, zp_by_half, nb=3):

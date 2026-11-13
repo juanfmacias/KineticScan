@@ -47,12 +47,24 @@ import numpy as np
 
 from . import sitectx as S
 
-PASS_EDGES = np.array([3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 10**9])   # min_passes >= 3
+# Pass bins. Each model carries its own edges (model JSON "pass_edges"): the bins of PASS_EDGES_ALL at or above its
+# min_passes. min_passes = 3 gives exactly the edges every model before 2026-11-13 used (PASS_EDGES, NB below,
+# which remain the defaults for code that has no model). min_passes = 1 adds the 1- and 2-pass bins (strip/regenerate:
+# 52% of HG01081 s4 strand-bases have < 3 passes, RoundTrip_T1_T4_HG01081_s4_chr20.md).
+PASS_EDGES_ALL = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 10**9])
+PASS_EDGES = PASS_EDGES_ALL[PASS_EDGES_ALL >= 3]                    # legacy default, min_passes >= 3
 NB = PASS_EDGES.size - 1
 
 
-def pass_bin(n: int) -> int:
-    return int(np.searchsorted(PASS_EDGES, n, side="right") - 1)
+def pass_edges_for(min_passes: int) -> np.ndarray:
+    if min_passes < 1:
+        raise ValueError("min_passes must be >= 1")
+    e = PASS_EDGES_ALL[PASS_EDGES_ALL >= min_passes]
+    return e if e[0] == min_passes else np.concatenate([[min_passes], e])
+
+
+def pass_bin(n: int, edges: np.ndarray = PASS_EDGES) -> int:
+    return int(np.clip(np.searchsorted(edges, n, side="right") - 1, 0, edges.size - 2))
 
 
 def keys(ctx: np.ndarray, A: int, offsets: Sequence[int]) -> np.ndarray:
@@ -139,7 +151,7 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
         m = ~cg
         c = o["ctx"][m]; npos = c.shape[0]
         buf["ctx"].append(c); buf["yi"].append(o["y_ipd"][m]); buf["yp"].append(o["y_pw"][m])
-        buf["nb"].append(np.full(npos, pass_bin(o["n"]), np.int64))
+        buf["nb"].append(np.full(npos, pass_bin(o["n"], g["pass_edges"]), np.int64))
         buf["ninv"].append(np.full(npos, 1.0 / o["n"]))
         blk = o["pos"][m] // g["block"] + chrom_idx * 10**6
         # True = train. NOT a random split: 2654435761 is odd and chrom_idx*10**6 is
@@ -158,7 +170,7 @@ def _alloc(phase):
     g = _G; out = {}
     if phase == 3:
         nc = 4 ** len(g["ipd"]["offsets"])
-        out["hist"] = np.zeros((NB, NH), np.int64)
+        out["hist"] = np.zeros((g["nb"], NH), np.int64)
         for h in ("tr", "te"):
             out[f"k{h}"] = np.zeros((nc, len(TAIL_T)), np.int32)
             out[f"n{h}"] = np.zeros(nc, np.int32)
@@ -171,15 +183,15 @@ def _alloc(phase):
             out[f"{ch}_s"] = np.zeros(nc); out[f"{ch}_q"] = np.zeros(nc)
             continue
         nm = 4 ** len(g[ch]["max_offsets"])
-        out[f"{ch}_mc"] = np.zeros((nc, NB), np.int32)
-        out[f"{ch}_ms"] = np.zeros((nc, NB)); out[f"{ch}_mq"] = np.zeros((nc, NB))
+        out[f"{ch}_mc"] = np.zeros((nc, g["nb"]), np.int32)
+        out[f"{ch}_ms"] = np.zeros((nc, g["nb"])); out[f"{ch}_mq"] = np.zeros((nc, g["nb"]))
         for h in ("tr", "te"):
             out[f"{ch}_{h}c"] = np.zeros(nm, np.int32)
             out[f"{ch}_{h}s"] = np.zeros(nm); out[f"{ch}_{h}q"] = np.zeros(nm)
         out[f"{ch}_winsorized"] = np.zeros(1, np.int64)
         out[f"{ch}_seen"] = np.zeros(1, np.int64)
     if phase == 2:
-        out["ninv_s"] = np.zeros(NB); out["ninv_c"] = np.zeros(NB, np.int64)
+        out["ninv_s"] = np.zeros(g["nb"]); out["ninv_c"] = np.zeros(g["nb"], np.int64)
     return out
 
 
@@ -197,7 +209,7 @@ def _accumulate(phase, out, b):
         ok = np.isfinite(z)
         z, k, nb, hh = z[ok], k[ok], b["nb"][ok], b["half"][ok]
         j = np.clip(np.floor((z - Z_LO) / DZ).astype(np.int64), 0, NH - 1)
-        out["hist"] += np.bincount(nb * NH + j, minlength=NB * NH).reshape(NB, NH)
+        out["hist"] += np.bincount(nb * NH + j, minlength=g["nb"] * NH).reshape(g["nb"], NH)
         nc = out["ntr"].size
         for h, sel in (("tr", hh), ("te", ~hh)):
             out[f"n{h}"] += np.bincount(k[sel], minlength=nc).astype(np.int32)
@@ -207,8 +219,8 @@ def _accumulate(phase, out, b):
         for ti, t in enumerate(TAIL_T):
             out["fast_k"][ti] += int((z <= -t).sum())
         return
-    out["ninv_s"] += np.bincount(b["nb"], weights=b["ninv"], minlength=NB)
-    out["ninv_c"] += np.bincount(b["nb"], minlength=NB)
+    out["ninv_s"] += np.bincount(b["nb"], weights=b["ninv"], minlength=g["nb"])
+    out["ninv_c"] += np.bincount(b["nb"], minlength=g["nb"])
     for ch, y in (("ipd", b["yi"]), ("pw", b["yp"])):
         gc = g[ch]
         k = keys(b["ctx"], g["A"], gc["offsets"])
@@ -216,11 +228,11 @@ def _accumulate(phase, out, b):
         out[f"{ch}_seen"] += y.size
         out[f"{ch}_winsorized"] += int((~ok).sum())
         nc = 4 ** len(gc["offsets"])
-        flat = k[ok] * NB + b["nb"][ok]
+        flat = k[ok] * g["nb"] + b["nb"][ok]
         yy = y[ok].astype(np.float64)
-        out[f"{ch}_mc"] += np.bincount(flat, minlength=nc * NB).reshape(nc, NB).astype(np.int32)
-        out[f"{ch}_ms"] += np.bincount(flat, weights=yy, minlength=nc * NB).reshape(nc, NB)
-        out[f"{ch}_mq"] += np.bincount(flat, weights=yy ** 2, minlength=nc * NB).reshape(nc, NB)
+        out[f"{ch}_mc"] += np.bincount(flat, minlength=nc * g["nb"]).reshape(nc, g["nb"]).astype(np.int32)
+        out[f"{ch}_ms"] += np.bincount(flat, weights=yy, minlength=nc * g["nb"]).reshape(nc, g["nb"])
+        out[f"{ch}_mq"] += np.bincount(flat, weights=yy ** 2, minlength=nc * g["nb"]).reshape(nc, g["nb"])
         km = keys(b["ctx"][ok], g["A"], gc["max_offsets"])
         hh = b["half"][ok]
         nm = 4 ** len(gc["max_offsets"])
@@ -307,7 +319,7 @@ def fit_pass_law(mc, ms, mq, x_bin, min_count, iters: int = 4):
         # observation-weighted mean kappa is 1 ((a, b) = the average context).
         sc = float(np.nansum(kappa[use] * N[use]) / N[use].sum())
         kappa = kappa / sc; a *= sc; b *= sc
-    rb_full = np.full(NB, np.nan)
+    rb_full = np.full(mc.shape[1], np.nan)
     Nb_all = mc[use].sum(0)
     rb_full[Nb_all > 0] = (R[use] / kappa[use, None]).sum(0)[Nb_all > 0] / Nb_all[Nb_all > 0]
     return mu, kappa, a, b, rb_full
@@ -380,13 +392,13 @@ def fit_tail(p3, mc, offsets, candidates, log=print, min_tail=50):
     j0 = int(round((TAIL_T0 - Z_LO) / DZ))
     nb_tot = hist.sum(1)
     with np.errstate(invalid="ignore", divide="ignore"):
-        Sb0 = np.array([hist[b, j0:].sum() / nb_tot[b] if nb_tot[b] else np.nan for b in range(NB)])
+        Sb0 = np.array([hist[b, j0:].sum() / nb_tot[b] if nb_tot[b] else np.nan for b in range(hist.shape[0])])
     f_b = np.where(np.isfinite(Sb0) & (nb_tot > 1e6), Sb0 / S[j0], 1.0)
     # proportionality check across thresholds (pass bins)
     j6 = int(round((6.0 - Z_LO) / DZ))
     with np.errstate(invalid="ignore", divide="ignore"):
         f6 = np.array([hist[b, j6:].sum() / nb_tot[b] / S[j6] if nb_tot[b] > 1e6 else np.nan
-                       for b in range(NB)])
+                       for b in range(hist.shape[0])])
     ti0 = TAIL_T.index(TAIL_T0)
     # expected tail counts per cell: sum over pass bins N_cb * S_b(T0)
     E_full = (mc * (S[j0] * f_b)[None, :]).sum(1).astype(float)
@@ -521,14 +533,14 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
           spec: Optional[Dict] = None, tmpdir: Optional[str] = None, log=print,
           context: str = "reference") -> Dict:
     spec = json.loads(json.dumps(spec or DEFAULTS))
-    if min_passes < PASS_EDGES[0]:
-        raise ValueError(f"min_passes must be >= {PASS_EDGES[0]} (pass bins start there)")
+    edges = pass_edges_for(min_passes)
     for ch in ("ipd", "pw"):
         need = max(abs(o) for o in spec[ch]["max_offsets"])
         if need > A:
             raise ValueError(f"A={A} smaller than {ch} max window |offset| {need}")
     g = dict(bam=bam, ref=ref, A=A, frac=frac, min_passes=min_passes, seed=seed,
-             block=block, ipd=spec["ipd"], pw=spec["pw"], context=context)
+             block=block, ipd=spec["ipd"], pw=spec["pw"], context=context,
+             pass_edges=edges, nb=int(edges.size - 1))
     groups = _groups(chroms, ref, threads)
     import tempfile
     tmpdir = tempfile.mkdtemp(prefix="sitemodel_", dir=tmpdir)
@@ -557,10 +569,10 @@ def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
 
     with np.errstate(invalid="ignore", divide="ignore"):
         x_bin = p2["ninv_s"] / p2["ninv_c"]
-    x_bin = np.where(np.isfinite(x_bin), x_bin, 1.0 / np.maximum(PASS_EDGES[:-1], 1))
+    x_bin = np.where(np.isfinite(x_bin), x_bin, 1.0 / np.maximum(edges[:-1], 1))
     model = {"A": A, "context": context, "min_passes": min_passes, "min_count": min_count,
              "normalize": bool(spec.get("normalize")), "min_mol_obs": MIN_MOL_OBS,
-             "winsor_k": winsor_k, "pass_edges": PASS_EDGES.tolist(),
+             "winsor_k": winsor_k, "pass_edges": edges.tolist(),
              "pass_bin_x": x_bin.tolist(), "pass_bin_n": p2["ninv_c"].tolist(),
              "stats_pass2": stats2}
     arrays = {}
@@ -713,6 +725,8 @@ class ExpectedModel:
         z = np.load(prefix + ".npz")
         self.A = self.meta["A"]
         self.x_edges = np.array(self.meta["pass_edges"])
+        self.pass_edges = self.x_edges                                   # this model's own pass bins
+        self.nb = int(self.pass_edges.size - 1)
         self.ch = {}
         for ch in ("ipd", "pw"):
             m = self.meta[ch]
@@ -748,6 +762,12 @@ class ExpectedModel:
                     f"load with molpause=False to score without the per-strand pause correction.")
             self.molpause = mp
 
+    def pass_bin(self, n: int) -> int:
+        return pass_bin(int(n), self.pass_edges)
+
+    def pass_bins(self, n) -> np.ndarray:
+        return np.clip(np.searchsorted(self.pass_edges, np.asarray(n), side="right") - 1, 0, self.nb - 1)
+
     def cells(self, ctx: np.ndarray, channel: str = "ipd", A: Optional[int] = None):
         """Cell index of each observation's context for `channel`."""
         A = self.A if A is None else A
@@ -781,7 +801,7 @@ class ExpectedModel:
         small p matters. Calibration checks should use x <= 1e-2."""
         t = self.tail
         Sz = self.tail_survival(z)
-        nb = np.clip(np.searchsorted(PASS_EDGES, np.asarray(n), side="right") - 1, 0, NB - 1)
+        nb = self.pass_bins(n)
         rho = t["rho"][keys(ctx, self.A, t["window"])]
         return np.minimum(Sz * t["f"][nb] * rho, 1.0)
 

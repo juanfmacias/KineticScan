@@ -21,7 +21,11 @@ def main():
     ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--model", required=True); ap.add_argument("--nulllaw", default=None)
     for k, v in SR.DEFAULTS.items():
-        ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
+        if k == "min_passes":
+            ap.add_argument("--min-passes", type=int, default=None,
+                            help="strands below this are kept whole (default: the model's own min_passes)")
+        else:
+            ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
     ap.add_argument("--allow-model-mismatch", action="store_true")
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
@@ -29,6 +33,8 @@ def main():
     model = M.ExpectedModel(a.model, molpause=False)
     if model.context != "read" and not a.allow_reference_context:
         sys.exit(f"{a.model} is a {model.context}-context model; strip needs a read-context model (Design_v4 Q1)")
+    if a.min_passes is None:
+        a.min_passes = int(model.meta.get("min_passes", 3))
     law_path = a.nulllaw or a.model + ".nulllaw.json"
     law = NL.load(model, law_path)
     rgs = S.bam_read_groups(a.inp)[0]

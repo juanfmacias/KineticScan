@@ -41,12 +41,12 @@ def empty(model: M.ExpectedModel) -> Dict[str, np.ndarray]:
     nc = 4 ** len(model.tail["window"]) if model.tail else 1
     out = {}
     for ch in CHANNELS:
-        out[f"{ch}_hist"] = np.zeros((2, M.NB, M.NH), np.int64)      # half x pass bin x z bin
+        out[f"{ch}_hist"] = np.zeros((2, model.nb, M.NH), np.int64)  # half x pass bin (the model's) x z bin
         out[f"{ch}_ctx_n"] = np.zeros(nc, np.int64)
         out[f"{ch}_ctx_slow"] = np.zeros(nc, np.int64)
         out[f"{ch}_ctx_fast"] = np.zeros(nc, np.int64)
     out["mom"] = np.zeros(6)                                         # n, si, sp, sii, spp, sip
-    out["joint"] = np.zeros((M.NB, NJ, NJ), np.int64)                # pass bin x z_ipd bin x z_pw bin
+    out["joint"] = np.zeros((model.nb, NJ, NJ), np.int64)            # pass bin x z_ipd bin x z_pw bin
     out["co"] = np.zeros((len(TAIL_TS), 2, 3), np.int64)             # t x side(slow,fast) x (ipd, pw, both)
     return out
 
@@ -69,7 +69,7 @@ def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray,
         return
     zi, zp, pos, ctx = zi[use], zp[use], o["pos"][use], o["ctx"][use]
     half = ((pos // block) % 2).astype(np.int64)
-    nb = M.pass_bin(int(o["n"]))
+    nb = model.pass_bin(int(o["n"]))
     for ch, z in (("ipd", zi), ("pw", zp)):
         j = _zbin(z)
         np.add.at(acc[f"{ch}_hist"], (half, np.full(z.size, nb), j), 1)
@@ -138,7 +138,7 @@ def fit(acc: Dict, half: int = 0, min_tail: int = MIN_TAIL) -> Dict:
         for side in ("slow", "fast"):
             curves = []
             pc = _side_curve(pooled, side, min_tail)
-            for b in range(M.NB):
+            for b in range(H.shape[0]):
                 c = _side_curve(H[b], side, min_tail) if H[b].sum() >= 1e5 else pc
                 curves.append(dict(S=c["S"].tolist(), z_star=c["z_star"], lam=c["lam"], n=c["n"]))
             law["channels"][ch][side] = dict(pooled=dict(S=pc["S"].tolist(), z_star=pc["z_star"], lam=pc["lam"],
@@ -176,7 +176,7 @@ def calibration(acc: Dict, law: Dict, half: int = 1) -> Dict:
         for side in ("slow", "fast"):
             rows = []
             zc = zs + M.DZ / 2
-            for b in range(M.NB):
+            for b in range(H.shape[0]):
                 n = H[b].sum()
                 if n < 1e5:
                     continue
@@ -227,7 +227,8 @@ def context_dispersion(acc: Dict) -> Dict:
 
 
 def save(law: Dict, model: M.ExpectedModel, path: str, extra: Dict) -> None:
-    law = dict(law, model_fingerprint=model.fingerprint, model_context=model.context, **extra)
+    law = dict(law, model_fingerprint=model.fingerprint, model_context=model.context,
+               pass_edges=model.pass_edges.tolist(), **extra)
     with open(path, "w") as fh:
         json.dump(law, fh, default=float)
 
@@ -257,7 +258,7 @@ class Sampler:
         self.pmf = {}
         for ch in CHANNELS:
             rows = []
-            for b in range(M.NB):
+            for b in range(len(law["channels"][ch]["slow"]["by_pass"])):
                 S = np.asarray(law["channels"][ch]["slow"]["by_pass"][b]["S"], float)
                 p = np.clip(S - np.append(S[1:], 0.0), 0, None)
                 rows.append(p / p.sum() if p.sum() > 0 else np.full(p.size, 1.0 / p.size))

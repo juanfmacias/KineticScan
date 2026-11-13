@@ -112,7 +112,7 @@ def min_p(model, law, so: Dict, t: np.ndarray) -> np.ndarray:
     PW fast) at strand positions t: what the keep rule compares with tau."""
     z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
     nvec = np.full(t.size, so["n"], float)
-    nb = np.full(t.size, M.pass_bin(int(so["n"])))
+    nb = np.full(t.size, model.pass_bin(int(so["n"])))
     return np.minimum.reduce([model.slow_p(ctx, z, nvec), NL.p_value(law, "ipd", "fast", z, nb),
                               NL.p_value(law, "pw", "slow", zp, nb), NL.p_value(law, "pw", "fast", zp, nb)])
 
@@ -268,7 +268,7 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     redrawn, evaluated on the value as it will be stored (after codec rounding). Draws at the codec cap are always
     redrawn, since capped values are kept, never stripped. After max_tries, the expectation (z = 0) is used."""
     k = ctx.shape[0]
-    nb = M.pass_bin(int(n))
+    nb = model.pass_bin(int(n))
     nvec = np.full(k, n, float)
     mu, var = model.expected(ctx, nvec, "ipd")
     mup, varp = model.expected(ctx, nvec, "pw")

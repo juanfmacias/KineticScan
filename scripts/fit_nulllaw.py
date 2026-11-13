@@ -16,7 +16,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from kineticscan import sitectx as S, sitemodel as M, molscore as MS, nulllaw as NL  # noqa: E402
 
 
-def region_acc(bam, ref, model, chrom, start, end, min_passes=3, block=NL.BLOCK):
+def region_acc(bam, ref, model, chrom, start, end, min_passes=None, block=NL.BLOCK):
+    if min_passes is None:
+        min_passes = int(model.meta.get("min_passes", 3))            # the model's own (1 for the 1-pass models)
     acc = NL.empty(model)
     n_mol = 0
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=min_passes,
@@ -45,7 +47,8 @@ def main():
     model = M.ExpectedModel(a.model, molpause=False)
     if a.mode == "region":
         chrom, rng = a.region.split(":"); s, e = (int(v.replace(",", "")) for v in rng.split("-"))
-        compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], 3, a.allow_model_mismatch)
+        compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], int(model.meta.get("min_passes", 3)),
+                                    a.allow_model_mismatch)
         acc = region_acc(a.bam, a.ref, model, chrom, s, e)
         prov = S.provenance(a.bam, dict(region=a.region, compatibility=compat, **M.model_provenance(model)))
         np.savez_compressed(a.out, **acc, provenance=json.dumps(prov, default=str))
@@ -100,7 +103,7 @@ def main():
                 c = NL._side_curve(pooled, side)
                 g = c["z"]; o = np.argsort(g)
                 meas = np.interp(zg, g[o], c["S"][o])
-                pooled_law = dict(channels={ch: {side: dict(by_pass=[final["channels"][ch][side]["pooled"]] * M.NB)}})
+                pooled_law = dict(channels={ch: {side: dict(by_pass=[final["channels"][ch][side]["pooled"]] * model.nb)}})
                 law_p = NL.p_value(pooled_law, ch, side, zg if side == "slow" else -zg, np.zeros(zg.size, int))
                 for zz, m_, l_ in zip(zg, meas, law_p):
                     fh.write(f"{ch}\t{side}\t{zz}\t{m_ if m_ > 0 else ''}\t{l_}\n")

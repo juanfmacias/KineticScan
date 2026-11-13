@@ -99,7 +99,7 @@ def _init(g):
 def _work(chrom):
     g = _G; model = g["model"]
     hist = np.zeros((len(SEG_W), NM), np.int64)
-    by_pass = np.zeros((len(SEG_W), M.NB, 2), np.int64)   # windows, windows >= m at S~1e-3 (filled later)
+    by_pass = np.zeros((len(SEG_W), model.nb, 2), np.int64)   # windows, windows >= m at S~1e-3 (filled later)
     st: Dict[str, int] = {}
     for o in S.iter_clean_obs(g["bam"], g["ref"], chrom, A=model.A, min_passes=g["min_passes"],
                               frac=1.0, stats=st, keep_censored=True):
@@ -108,7 +108,7 @@ def _work(chrom):
             continue
         order = np.argsort(d["pos"], kind="stable")
         pos, z = d["pos"][order], d["z"][order]
-        nb = M.pass_bin(o["n"])
+        nb = model.pass_bin(o["n"])
         for wi, W in enumerate(SEG_W):
             _, m = windows(pos, z, W)
             if m.size:
@@ -156,7 +156,7 @@ def train_null(bam: str, ref: str, model_prefix: str, chroms: List[str], threads
                min_passes: int = 3, log=print) -> Dict:
     g = dict(bam=bam, ref=ref, model_prefix=model_prefix, min_passes=min_passes)
     hist = np.zeros((len(SEG_W), NM), np.int64)
-    by_pass = np.zeros((len(SEG_W), M.NB, 2), np.int64)
+    by_pass = np.zeros((len(SEG_W), M.ExpectedModel(model_prefix, molpause=False).nb, 2), np.int64)
     stats = {}
     with Pool(threads, initializer=_init, initargs=(g,)) as pool:
         for chrom, h, bp, st in pool.imap_unordered(_work, chroms):
