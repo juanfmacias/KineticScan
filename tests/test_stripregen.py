@@ -258,3 +258,18 @@ def test_capped_values_are_kept(setup):
     SR.strip_record(r, model, law)
     keep = SR.decode_intervals(np.asarray(r.get_tag("Xf")), r.query_length)
     assert keep[1500] and keep[2600]
+
+
+def test_roundtrip_compare_runs_and_synthetic_passes_quantiles(setup):
+    out = str(setup["tmp"] / "rt")
+    _run("roundtrip_compare.py", "--orig", setup["bam"], "--stripped", setup["stripped"], "--regen",
+         setup["regen"]["s0"], "--regen2", setup["regen"]["s1"], "--model", str(setup["tmp"] / "model"),
+         "--out", out, "--min-strand-pos", "200", "--min-ctx", "50")
+    r = json.load(open(out + ".json"))
+    assert r["population_positions"] > 1e5
+    assert set(r["criteria"]) == {"T1a_quantiles", "T1b_tail_rates", "T1c_context_means", "T1d_context_variances",
+                                  "T1e_autocorrelation", "T1f_coexceedance_lift", "T1g_strand_pause_spread"}
+    assert r["criteria"]["T1a_quantiles"]["pass_"], r["criteria"]["T1a_quantiles"]
+    assert r["restrip_flag_rate"]["rate"] < 0.002         # conditional regeneration: ~0 (offsets recomputed differ slightly)
+    for name in ("quantiles", "acf", "context", "strands", "zhist"):
+        assert os.path.getsize(f"{out}.{name}.tsv") > 0

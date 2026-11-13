@@ -5,7 +5,8 @@
 
 The model and null law default to the ones named in the stripped BAM's header. Both are checked against the
 fingerprint recorded at strip time. Kept intervals are restored byte for byte. Stripped positions are drawn from
-the model (deterministic in seed, model, read and strand). Every regenerated record carries Xg:Z:regenerated:<seed>,
+the model, conditioned on not being flagged by the strip's keep rule (they were not flagged; deterministic in seed,
+model, read and strand). Every regenerated record carries Xg:Z:regenerated:<seed>,
 and the header gets a @PG line. Supplementary/secondary records get their primary's regenerated arrays (looked up
 through the SA tag; an indexed, coordinate-sorted input is needed for those). Writes REGEN.bam and
 REGEN.bam.regen.json.
@@ -60,7 +61,7 @@ def main():
                     if lookup is None:
                         sys.exit(f"{rec.query_name}: supplementary record in an unsorted/unindexed BAM")
                     prim = find_primary(lookup, rec)
-                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim)
+                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]))
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)

@@ -105,6 +105,16 @@ def strand_obs(model: M.ExpectedModel, codes: np.ndarray, ipd: np.ndarray, pw: n
     return out
 
 
+def min_p(model, law, so: Dict, t: np.ndarray) -> np.ndarray:
+    """The smallest of the four one-sided p-values (IPD slow with the model's context tail, IPD fast, PW slow,
+    PW fast) at strand positions t: what the keep rule compares with tau."""
+    z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
+    nvec = np.full(t.size, so["n"], float)
+    nb = np.full(t.size, M.pass_bin(int(so["n"])))
+    return np.minimum.reduce([model.slow_p(ctx, z, nvec), NL.p_value(law, "ipd", "fast", z, nb),
+                              NL.p_value(law, "pw", "slow", zp, nb), NL.p_value(law, "pw", "fast", zp, nb)])
+
+
 def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.ndarray, int]:
     """The keep rule (Design_v4 §4). Returns (kept mask, number of flagged tested positions). so["tested"] is set.
     A tested position is flagged if ANY of the four one-sided p-values (IPD slow and fast, PW slow and fast) is
@@ -116,15 +126,7 @@ def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.
     flag = np.zeros(L, bool)
     if tested.any():
         t = np.flatnonzero(tested)
-        z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
-        nvec = np.full(t.size, so["n"], float)
-        nb = np.full(t.size, M.pass_bin(int(so["n"])))
-        p = np.minimum.reduce([
-            model.slow_p(ctx, z, nvec),
-            NL.p_value(law, "ipd", "fast", z, nb),
-            NL.p_value(law, "pw", "slow", zp, nb),
-            NL.p_value(law, "pw", "fast", zp, nb)])
-        flag[t] = p < tau
+        flag[t] = min_p(model, law, so, t) < tau
     if flag.any():
         # pad flagged positions by +-pad
         f = np.flatnonzero(flag)
@@ -224,38 +226,51 @@ def _rng(fingerprint: str, qname: str, strand: str, seed: int) -> np.random.Gene
     return np.random.default_rng(int.from_bytes(h[:8], "little"))
 
 
-def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, max_tries=8):
-    """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx."""
+def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=None, tau=None, max_tries=20):
+    """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx.
+
+    A stripped position is one the keep rule did NOT flag, so its original value is a draw from the null
+    CONDITIONED on all four p-values being >= tau (T0 found this: unconditional draws gave a heavier tail than the
+    stripped originals, 99.9% quantile 3.8 vs 3.1 SD). With law and tau given, draws the keep rule would flag are
+    redrawn, evaluated on the value as it will be stored (after codec rounding). Draws at the codec cap are always
+    redrawn, since capped values are kept, never stripped. After max_tries, the expectation (z = 0) is used."""
     k = ctx.shape[0]
     nb = M.pass_bin(int(n))
     nvec = np.full(k, n, float)
     mu, var = model.expected(ctx, nvec, "ipd")
     mup, varp = model.expected(ctx, nvec, "pw")
+    sd, sdp = np.sqrt(var), np.sqrt(varp)
+    q = (lambda f: np.rint(np.clip(f, 0, None))) if raw else (lambda f: codec.decode(codec.encode(f)).astype(float))
     fi = np.empty(k); fp = np.empty(k)
     todo = np.arange(k)
     for _ in range(max_tries):
         zi, zp = sampler.draw(rng, nb, todo.size)
-        a = np.expm1(mu[todo] + off_ipd + np.sqrt(var[todo]) * zi)
-        b = np.expm1(mup[todo] + off_pw + np.sqrt(varp[todo]) * zp)
+        a = np.expm1(mu[todo] + off_ipd + sd[todo] * zi)
+        b = np.expm1(mup[todo] + off_pw + sdp[todo] * zp)
         fi[todo], fp[todo] = a, b
-        # stripped positions were never at the cap (capped values are kept): redraw draws that land on it
         bad = (np.rint(a) >= codec.MAX_FRAMES) | (np.rint(b) >= codec.MAX_FRAMES)
+        if law is not None and tau is not None:
+            qa, qb = q(a), q(b)
+            so = dict(z=(np.log1p(qa) - off_ipd - mu[todo]) / sd[todo],
+                      z_pw=(np.log1p(qb) - off_pw - mup[todo]) / sdp[todo], ctx=ctx[todo], n=n)
+            bad |= min_p(model, law, so, np.arange(todo.size)) < tau
         todo = todo[bad]
         if todo.size == 0:
             break
-    fi[todo] = np.minimum(fi[todo], codec.MAX_FRAMES - 8); fp[todo] = np.minimum(fp[todo], codec.MAX_FRAMES - 8)
+    fi[todo] = np.expm1(mu[todo] + off_ipd); fp[todo] = np.expm1(mup[todo] + off_pw)
     return np.clip(fi, 0, None), np.clip(fp, 0, None)
 
 
-def regenerate_record(rec, model, sampler, seed: int, primary=None) -> Dict:
+def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, tau=None) -> Dict:
     """Restore full kinetics on one stripped record in place. Supplementary/secondary records need their
-    stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws)."""
+    stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws).
+    law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames)."""
     st = dict(bases=0, regenerated=0)
     if rec.has_tag("Xs"):
         if primary is None:
             raise ValueError(f"{rec.query_name}: {rec.get_tag('Xs')} record needs its primary to regenerate")
         p = _copy_record(primary)
-        regenerate_record(p, model, sampler, seed)
+        regenerate_record(p, model, sampler, seed, law=law, tau=tau)
         for t in KIN:
             if p.has_tag(t):
                 v = p.get_tag(t); rec.set_tag(t, array.array(_arr_code(v), list(v)))
@@ -287,7 +302,8 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None) -> Dict:
                 if not ok[strip].all():
                     raise ValueError(f"{rec.query_name}: stripped position without a model context")
                 rng = _rng(model.fingerprint, rec.query_name, name, seed)
-                f_i, f_p = _draw_frames(model, sampler, rng, ctx[strip], n, xm[si, 1], xm[si, 2])
+                f_i, f_p = _draw_frames(model, sampler, rng, ctx[strip], n, xm[si, 1], xm[si, 2], raw=raw,
+                                        law=law, tau=tau)
                 if raw:
                     ipd[strip] = np.rint(f_i).astype(np.uint16); pw[strip] = np.rint(f_p).astype(np.uint16)
                 else:
