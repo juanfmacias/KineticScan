@@ -18,6 +18,8 @@ For the aligned track, the order of use and the exact commands are in `../ALIGNE
 | `score_molecules.py` | `score_molecules.sbatch` | molecules track plus site pause-excess test for one region | `.molevents.tsv.gz`, `.sitepause.tsv.gz`, `.json` |
 | `train_segnull.py` | `train_segnull.sbatch` | genome-wide background for the segment statistic (experimental) | `<model>.segnull.npz/.json` |
 | `score_segments.py` | `score_segments.sbatch` | slow-segment calls for one region (experimental) | `.segments.tsv.gz`, `.json` |
+| `merge_bh.py` | none (fast) | genome-wide BH over a manifest of score outputs; certifies exactness (audit A8) | `.<track>.merged.tsv.gz/.json` |
+| `check_kinetics_tags.py` | `check_kinetics_tags.sbatch` | read-by-read kinetics-tag survival, input vs aligned BAM (audit A12) | `<out>.json`; exit status 1 on failure |
 
 ## Aligned track: diagnostic (behind ELN entries)
 | script | ELN entry |

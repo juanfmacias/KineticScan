@@ -54,7 +54,9 @@ Methylation calls belong to methylation-specialist.
   - HG01081 s4 was aligned with `Code/LongRead/HG01081_Revio_s4/align.sbatch` (pbmm2 26.1.99, `pbtools` conda
     env). Juan's Jasmine benchmarks used pbmm2 v1.13.1 with the same preset and reference family. The version
     differs; the preset and the tag handling do not.
-  - Check that the tags survived: `Code/LongRead/HG01081_Revio_s4/postalign_checks.sh`.
+  - Check that the tags survived, read by read (input vs aligned: presence, lengths, values; audit A12):
+    `sbatch scripts/check_kinetics_tags.sbatch <hifi_reads.bam> <aligned.bam> <out.json>`. It may scan the
+    whole aligned BAM. The older name-count check is `Code/LongRead/HG01081_Revio_s4/postalign_checks.sh`.
 - **Reference FASTA**, the one aligned to: `/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa`.
 - **Environment:** `KineticScan/.venv` (Python). Call `.venv/bin/python` explicitly; the venv's own shebangs
   are stale (beacon ISS-228). All steps are pure Python, so any node class works.
@@ -85,7 +87,7 @@ M=$D/sitemodel/HG01081_s4.sitemodel.v2
 cd $KS && sbatch --cpus-per-task=6 --mem=160G scripts/train_sitemodel.sbatch $BAM $REF $M --spec v2
 ```
 Writes `$M.npz` and `$M.json`: context means and κ, pass law, molecule-normalization means, the pause tail and
-held-out R². **The `--spec` default is v1. Always pass `--spec v2`** (audit finding).
+held-out R². `--spec` defaults to v2 since 1a32e7d (audit A10); before that the default was v1.
 
 **2. Fit the per-strand pause correction**, about 3 min, on the 8 regions below. Run 50932049 (inline
 `--wrap`; there is no sbatch file for this step yet):
@@ -105,9 +107,20 @@ sbatch -p general -c 1 --mem 32G -J ks_molpause_val --wrap "cd $KS && .venv/bin/
 sbatch scripts/score_sites.sbatch     $BAM $REF $M chr20:10000000-12000000 $D/sitescore/HG01081_s4.v2.chr20_10-12Mb
 sbatch scripts/score_molecules.sbatch $BAM $REF $M chr20:10000000-12000000 $D/molscore/HG01081_s4.v2.chr20_10-12Mb
 ```
-- **BH runs within each call**, so q depends on the region's size.
-- **Genome-wide scoring is not wired up yet**: there is no manifest and Slurm-array driver and no merged BH
-  (audit follow-up).
+- **BH runs within each call**, so q depends on the region's size; each output's JSON says so (`bh_scope`).
+- **Genome-wide FDR (since 1a32e7d, audit A8):** list the output prefixes in a manifest, one per line, and run
+  one BH over the union:
+  ```bash
+  .venv/bin/python scripts/merge_bh.py --track molecules --manifest prefixes.txt --out $D/merged/HG01081_s4
+  ```
+  - Tracks: `molecules`, `sitepause`, `sites`.
+  - The script refuses overlapping regions and inputs made with different models or molpause settings.
+  - It writes `q_genome` and `hit_genome`, and its JSON says whether the calls are **certified exact**. The
+    molecule and site-pause outputs write only p ≤ 1e-3; `exact=false` means re-score with a larger write
+    threshold.
+  - q at or below 1e-3 is exact; above that it is an upper bound.
+  - Outputs scored before 1a32e7d lack the p histogram needed to certify a merge.
+- **No Slurm-array driver** for scoring many regions exists yet.
 - **Region edges:** since commit 15aa93e (audit A1), every read overlapping the region is used whole for its
   speed offset and pause propensity, and only in-region positions are returned. Results do not depend on
   chunking. Outputs made before 15aa93e do not have this property.
@@ -162,7 +175,7 @@ context's own pausing, given this strand's pause propensity.
   - `molpause.py`: per-strand pause correction
 - **Scripts:** `scripts/README.md` classifies every script as pipeline, diagnostic or inherited (unaligned path).
 - **Tests:** `tests/` (`synth_aligned.py` is the synthetic aligned-BAM generator), run on a compute node:
-  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 81 tests pass at commit 4f94b06.
+  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 93 tests pass at commit 1a32e7d.
 
 **The side files on disk predate fingerprints (4f94b06)** and are refused until refit or stamped:
 `HG01081_s4.sitemodel.v2.molpause.json` and `HG01081_s4.sitemodel.v2.segnull.*`.
