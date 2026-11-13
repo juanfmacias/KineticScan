@@ -3,8 +3,10 @@
 Three kinds of script share this folder:
 - **pipeline:** produces an artefact that later steps or results depend on.
 - **diagnostic:** one-off analyses behind an ELN entry; their outputs are figures and tables, not inputs.
-- **inherited:** the older *unaligned* path, by the previous author (June 2026). Its sbatch files set
-  `--time`, which the current project rules forbid; they are kept as they were.
+- **inherited:** the older *unaligned* path, by the previous author (June 2026). Since 1420def (audit A17)
+  their sbatch files no longer set `--time` and use the general partition instead of interactive.
+  `footprint_enrichment.py` and `viz_region.py` import from any working directory (audit A16). Nothing else
+  in them changed.
 
 For the aligned track, the order of use and the exact commands are in `../ALIGNED.md`.
 

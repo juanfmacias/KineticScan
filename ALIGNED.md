@@ -72,7 +72,7 @@ Methylation calls belong to methylation-specialist.
   without the per-strand correction, load with `molpause=False`. Every score output records
   `model_fingerprint`, `molpause_applied` and the molpause fit's regions, job and commit.
 
-## Steps, as run for HG01081 s4 (all through sbatch; never `--time`)
+## Steps, as run for HG01081 s4 (all through sbatch; never `--time`; wrapper logs go to `/scratch/twlab/Juan/LongRead_Data/logs/` since 1420def, earlier ones are in `HG01081/logs/`)
 Set the variables once:
 ```bash
 KS=/scratch/twlab/Juan/Alberts_Code/KineticScan
@@ -175,7 +175,7 @@ context's own pausing, given this strand's pause propensity.
   - `molpause.py`: per-strand pause correction
 - **Scripts:** `scripts/README.md` classifies every script as pipeline, diagnostic or inherited (unaligned path).
 - **Tests:** `tests/` (`synth_aligned.py` is the synthetic aligned-BAM generator), run on a compute node:
-  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 93 tests pass at commit 1a32e7d.
+  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 104 tests pass at commit 1420def.
 
 **The side files on disk predate fingerprints (4f94b06)** and are refused until refit or stamped:
 `HG01081_s4.sitemodel.v2.molpause.json` and `HG01081_s4.sitemodel.v2.segnull.*`.
