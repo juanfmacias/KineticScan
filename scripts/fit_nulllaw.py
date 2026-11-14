@@ -3,6 +3,12 @@
 
   region:    fit_nulllaw.py region --bam --ref --model PREFIX --region chr:s-e --out TILE.npz
              histograms for one region (one Slurm array task; positions in the region, molecule offsets on whole reads)
+  reads:     fit_nulllaw.py reads --bam READS.bam --model PREFIX --skip-records K --max-records N --out TILE.npz
+             histograms over whole (unaligned or aligned) reads through strip's own per-strand path
+             (stripregen.strand_obs; tested = modelled, CG-free, uncensored, strand >= min_passes). Fit/held-out
+             halves are even/odd primary records (NullLaw_v3_WholeReads_HG01081.md). Laws aggregated from reads tiles
+             are stamped version 3, ipd_slow = "law": the keep rule then takes IPD slow from the law.
+             aggregate takes --law-out to write the law somewhere other than PREFIX.nulllaw.json.
   aggregate: fit_nulllaw.py aggregate --model PREFIX --manifest tiles.txt --out OUTPREFIX
              fits the law on the even 100-kb blocks and checks calibration on the odd ones. Writes:
                PREFIX.nulllaw.json (fitted on BOTH halves, fingerprinted to the model; what strip/regenerate loads)
@@ -33,6 +39,39 @@ def region_acc(bam, ref, model, chrom, start, end, min_passes=None, block=NL.BLO
     return acc
 
 
+def reads_acc(bam, model, skip, nmax, min_passes=None):
+    """Null-law histograms over whole reads, through stripregen.strand_obs (the keep rule's own z). Record parity
+    (counting primary records from 1, over the whole file) sets the half: odd records -> 0 (fit), even -> 1."""
+    import pysam
+    from kineticscan import stripregen as SR
+    if min_passes is None:
+        min_passes = int(model.meta.get("min_passes", 3))
+    acc = NL.empty(model)
+    recs = n_mol = 0
+    with pysam.AlignmentFile(bam, "rb", check_sq=False) as b:
+        for rec in b.fetch(until_eof=True):
+            if rec.is_secondary or rec.is_supplementary:
+                continue
+            recs += 1
+            if recs <= skip:
+                continue
+            if nmax and recs > skip + nmax:
+                break
+            half = (recs + 1) % 2
+            for _name, ipd, pw, n, codes in SR._strands(rec):
+                if ipd is None or n < min_passes:
+                    continue
+                so = SR.strand_obs(model, codes, ipd, pw, n)
+                keep = so["modelled"] & ~so["cg"] & ~so["censored"]
+                if not keep.any():
+                    continue
+                o = dict(pos=np.arange(codes.size), ctx=so["ctx"], n=n, censored=so["censored"])
+                NL.accumulate(acc, model, o, dict(z=so["z"], z_pw=so["z_pw"], cg=so["cg"]), keep, half=half)
+                n_mol += 1
+    acc["n_mol"] = np.array(n_mol)
+    return acc, recs
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -40,11 +79,26 @@ def main():
     for k in ("--bam", "--ref", "--model", "--region", "--out"):
         r.add_argument(k, required=True)
     r.add_argument("--allow-model-mismatch", action="store_true")
+    w = sub.add_parser("reads")
+    for k in ("--bam", "--model", "--out"):
+        w.add_argument(k, required=True)
+    w.add_argument("--skip-records", type=int, default=0); w.add_argument("--max-records", type=int, required=True)
+    w.add_argument("--allow-model-mismatch", action="store_true")
     g = sub.add_parser("aggregate")
     for k in ("--model", "--manifest", "--out"):
         g.add_argument(k, required=True)
+    g.add_argument("--law-out", default=None, help="default: MODEL.nulllaw.json")
     a = ap.parse_args()
     model = M.ExpectedModel(a.model, molpause=False)
+    if a.mode == "reads":
+        compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], int(model.meta.get("min_passes", 3)),
+                                    a.allow_model_mismatch)
+        acc, seen = reads_acc(a.bam, model, a.skip_records, a.max_records)
+        rng = f"records:{a.skip_records + 1}-{a.skip_records + a.max_records}"
+        prov = S.provenance(a.bam, dict(region=rng, kind="reads", compatibility=compat, **M.model_provenance(model)))
+        np.savez_compressed(a.out, **acc, provenance=json.dumps(prov, default=str))
+        print(rng, "obs", int(acc["mom"][0]), "molecule-strands", int(acc["n_mol"]), "records seen", seen)
+        return
     if a.mode == "region":
         chrom, rng = a.region.split(":"); s, e = (int(v.replace(",", "")) for v in rng.split("-"))
         compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], int(model.meta.get("min_passes", 3)),
@@ -70,7 +124,7 @@ def main():
                dependence=NL.dependence(acc), context_dispersion=NL.context_dispersion(acc))
     # leave-one-region-out: law fitted on the other regions (both halves), checked on this one (both halves)
     loro = {}
-    for i, (t, p) in enumerate(tiles):
+    for i, (t, p) in enumerate(tiles if len(tiles) > 1 else []):     # needs at least two tiles
         rest = NL.merge(u for j, (u, _) in enumerate(tiles) if j != i)
         law = NL.fit(rest, half=None)
         both = {k: (v.sum(0, keepdims=True) if k.endswith("_hist") else v) for k, v in t.items()}
@@ -78,11 +132,17 @@ def main():
         loro[p["params"]["region"]] = {k: v["pooled_ratio"] for k, v in cal.items()}
     res["leave_one_region_out"] = loro
     final = NL.fit(acc, half=None)
-    NL.save(final, model, a.model + ".nulllaw.json",
+    kinds = {p["params"].get("kind", "region") for _, p in tiles}
+    if kinds == {"reads"}:
+        final.update(version=3, ipd_slow="law", fit_population="whole reads (stripregen.strand_obs)")
+    elif "reads" in kinds:
+        sys.exit("manifest mixes reads tiles and region tiles")
+    law_out = a.law_out or a.model + ".nulllaw.json"
+    NL.save(final, model, law_out,
             dict(regions=res["regions"], n_obs=res["n_obs"], dependence=res["dependence"],
                  provenance=S.provenance(None, dict(manifest=os.path.abspath(a.manifest),
                                                     tiles_example=tiles[0][1]))))
-    res["nulllaw_file"] = a.model + ".nulllaw.json"
+    res["nulllaw_file"] = law_out
     S.write_json(res, a.out + ".json")
     with open(a.out + ".calibration.tsv", "w") as fh:
         fh.write("set\tchannel_side\tpass_bin\talpha\tn\tratio\n")

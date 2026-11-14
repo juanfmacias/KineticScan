@@ -26,9 +26,8 @@ K5 = 4 ** 5
 
 def side_p(model, law, so, t):
     z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
-    nvec = np.full(t.size, so["n"], float)
     nb = np.full(t.size, model.pass_bin(int(so["n"])))
-    return dict(ipd_slow=model.slow_p(ctx, z, nvec), ipd_fast=NL.p_value(law, "ipd", "fast", z, nb),
+    return dict(ipd_slow=NL.ipd_slow_p(model, law, ctx, z, so["n"]), ipd_fast=NL.p_value(law, "ipd", "fast", z, nb),
                 pw_slow=NL.p_value(law, "pw", "slow", zp, nb), pw_fast=NL.p_value(law, "pw", "fast", zp, nb))
 
 
@@ -37,6 +36,7 @@ def main():
     ap.add_argument("--bam", required=True); ap.add_argument("--model", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--nulllaw", default=None); ap.add_argument("--max-records", type=int, default=None)
     ap.add_argument("--min-passes", type=int, default=None); ap.add_argument("--allow-model-mismatch", action="store_true")
+    ap.add_argument("--skip-records", type=int, default=0, help="skip this many primary records first")
     a = ap.parse_args()
     model = M.ExpectedModel(a.model, molpause=False)
     law = NL.load(model, a.nulllaw or a.model + ".nulllaw.json")
@@ -53,7 +53,9 @@ def main():
             if rec.is_secondary or rec.is_supplementary:
                 continue
             recs += 1
-            if a.max_records and recs > a.max_records:
+            if recs <= a.skip_records:
+                continue
+            if a.max_records and recs > a.skip_records + a.max_records:
                 break
             for name, ipd, pw, n, codes in SR._strands(rec):
                 if ipd is None or n < mp:
@@ -73,6 +75,8 @@ def main():
                 zsum += np.bincount(k5, weights=so["z"][t], minlength=K5); zn += np.bincount(k5, minlength=K5)
     tot = ntest.sum()
     res = dict(bam=os.path.abspath(a.bam), model_fingerprint=model.fingerprint, min_passes=mp, primary_records=recs,
+               nulllaw=os.path.abspath(a.nulllaw or a.model + ".nulllaw.json"),
+               ipd_slow_from_law=NL.ipd_slow_from_law(law), skip_records=a.skip_records,
                tested_positions=int(tot), compatibility=compat, H1a={}, H1a_by_pass={})
     rows = []
     for s in SIDES:

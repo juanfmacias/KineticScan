@@ -59,8 +59,11 @@ def _zjbin(z):
     return np.clip(np.floor((z - ZJ_EDGES[0]) / 0.5).astype(np.int64), 0, NJ - 1)
 
 
-def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray, block: int = BLOCK) -> None:
-    """Add one (read, strand) record (sitectx.iter_clean_obs) with its strand_z to acc. keep: positions to count."""
+def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray, block: int = BLOCK,
+               half: int = None) -> None:
+    """Add one (read, strand) record (sitectx.iter_clean_obs) with its strand_z to acc. keep: positions to count.
+    half: force the fit/held-out half (whole-read fits split by record parity, NullLaw_v3); default: 100-kb
+    reference blocks."""
     zi, zp = sz["z"], sz["z_pw"]
     use = keep & ~sz["cg"] & np.isfinite(zi) & np.isfinite(zp) & (o["pos"] >= 0)
     if o.get("censored") is not None:
@@ -68,7 +71,7 @@ def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray,
     if not use.any():
         return
     zi, zp, pos, ctx = zi[use], zp[use], o["pos"][use], o["ctx"][use]
-    half = ((pos // block) % 2).astype(np.int64)
+    half = ((pos // block) % 2).astype(np.int64) if half is None else np.full(pos.size, int(half), np.int64)
     nb = model.pass_bin(int(o["n"]))
     for ch, z in (("ipd", zi), ("pw", zp)):
         j = _zbin(z)
@@ -224,6 +227,19 @@ def context_dispersion(acc: Dict) -> Dict:
             out[f"{ch}_{side}"] = dict(rate=float(rate), excess_var=s2, cv=float(np.sqrt(max(s2, 0))),
                                        contexts=int(m.sum()))
     return out
+
+
+def ipd_slow_from_law(law: Dict) -> bool:
+    """v3 laws (fitted on whole reads, NullLaw_v3_WholeReads_HG01081.md) supply the keep rule's IPD-slow side too;
+    older laws leave it to the sitemodel's context pause tail (model.slow_p), so earlier strips reproduce."""
+    return law.get("ipd_slow") == "law"
+
+
+def ipd_slow_p(model: M.ExpectedModel, law: Dict, ctx: np.ndarray, z: np.ndarray, n: int) -> np.ndarray:
+    """The keep rule's IPD-slow p-value at one strand's positions (ctx, z), strand pass count n."""
+    if ipd_slow_from_law(law):
+        return p_value(law, "ipd", "slow", z, np.full(z.size, model.pass_bin(int(n))))
+    return model.slow_p(ctx, z, np.full(z.size, n, float))
 
 
 def save(law: Dict, model: M.ExpectedModel, path: str, extra: Dict) -> None:

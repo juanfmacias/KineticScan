@@ -108,12 +108,12 @@ def strand_obs(model: M.ExpectedModel, codes: np.ndarray, ipd: np.ndarray, pw: n
 
 
 def min_p(model, law, so: Dict, t: np.ndarray) -> np.ndarray:
-    """The smallest of the four one-sided p-values (IPD slow with the model's context tail, IPD fast, PW slow,
-    PW fast) at strand positions t: what the keep rule compares with tau."""
+    """The smallest of the four one-sided p-values (IPD slow, IPD fast, PW slow, PW fast) at strand positions t:
+    what the keep rule compares with tau. IPD slow comes from the law for a v3 (whole-read) law, else from the
+    model's context pause tail (NL.ipd_slow_p)."""
     z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
-    nvec = np.full(t.size, so["n"], float)
     nb = np.full(t.size, model.pass_bin(int(so["n"])))
-    return np.minimum.reduce([model.slow_p(ctx, z, nvec), NL.p_value(law, "ipd", "fast", z, nb),
+    return np.minimum.reduce([NL.ipd_slow_p(model, law, ctx, z, so["n"]), NL.p_value(law, "ipd", "fast", z, nb),
                               NL.p_value(law, "pw", "slow", zp, nb), NL.p_value(law, "pw", "fast", zp, nb)])
 
 

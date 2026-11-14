@@ -345,3 +345,42 @@ def test_unaligned_bam_round_trip(setup, tmp_path):
     # the native-orientation unaligned record gives the same keep decision as its aligned original
     js = json.load(open(st + ".strip.json"))["stats"]
     assert js["tested"] > 0
+
+
+def test_v3_law_from_whole_reads_calibrates_and_drives_ipd_slow(setup, tmp_path):
+    """NullLaw_v3: a law fitted through strip's own per-strand path (fit_nulllaw.py reads, record-parity halves) is
+    stamped v3 and calibrates on its own library in transfer_check, where IPD slow now comes from the law."""
+    model = str(setup["tmp"] / "model")
+    tile, law = str(tmp_path / "t0.npz"), str(tmp_path / "v3.nulllaw.json")
+    _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model, "--out", tile,
+         "--max-records", "100000", "--allow-model-mismatch")
+    z = np.load(tile)
+    assert z["ipd_hist"][0].sum() > 0 and z["ipd_hist"][1].sum() > 0          # both record halves populated
+    open(tmp_path / "m.txt", "w").write(tile + "\n")
+    _run("fit_nulllaw.py", "aggregate", "--model", model, "--manifest", str(tmp_path / "m.txt"),
+         "--out", str(tmp_path / "chk"), "--law-out", law)
+    L = json.load(open(law))
+    assert L["version"] == 3 and L["ipd_slow"] == "law" and NL.ipd_slow_from_law(L)
+    out = str(tmp_path / "tc")
+    _run("transfer_check.py", "--bam", setup["bam0"], "--model", model, "--nulllaw", law, "--out", out,
+         "--allow-model-mismatch")
+    r = json.load(open(out + ".json"))
+    assert r["ipd_slow_from_law"] is True
+    for s in ("ipd_slow", "ipd_fast", "pw_slow", "pw_fast"):
+        assert 0.7 < r["H1a"][s]["0.01"] < 1.4, (s, r["H1a"][s])
+
+
+def test_ipd_slow_source_follows_the_law_version():
+    """min_p's IPD-slow side: the law's for a v3 law, the model's context pause tail for an older law."""
+    class Stub:
+        pass_edges = M.PASS_EDGES; nb = M.NB
+        def pass_bin(self, n): return M.pass_bin(int(n), self.pass_edges)
+        def slow_p(self, ctx, z, n): return np.full(z.size, 0.5)
+    S_ = np.linspace(1, 0, M.NH)                                             # any monotone survival
+    side = dict(by_pass=[dict(S=S_.tolist(), z_star=8.0, lam=1.0, n=10)] * M.NB,
+                pooled=dict(S=S_.tolist(), z_star=8.0, lam=1.0, n=10))
+    law = dict(channels={"ipd": {"slow": side, "fast": side}, "pw": {"slow": side, "fast": side}})
+    z = np.array([0.0, 3.0]); ctx = np.zeros(2, np.int64)
+    assert np.allclose(NL.ipd_slow_p(Stub(), law, ctx, z, 5), 0.5)
+    v3 = dict(law, version=3, ipd_slow="law")
+    assert np.allclose(NL.ipd_slow_p(Stub(), v3, ctx, z, 5), NL.p_value(v3, "ipd", "slow", z, np.full(2, Stub().pass_bin(5))))
