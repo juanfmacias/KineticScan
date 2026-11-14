@@ -15,10 +15,10 @@ echo "host $(hostname) $(date)"
 echo "kineticscan commit $(git rev-parse --short HEAD)  dirty: $(git status --porcelain -- . | wc -l) files"
 PY=.venv/bin/python
 ST=/home/juanfmacias/software/miniconda3/envs/pbtools/bin/samtools
-$PY /scratch/twlab/Juan/Alberts_Code/Code/LongRead/tools/fetch_bam_head.py --url "$IN" --n "$N" --out "$OUT/orig.bam"
+[ -s "$OUT/orig.bam.fetch.json" ] || $PY /scratch/twlab/Juan/Alberts_Code/Code/LongRead/tools/fetch_bam_head.py --url "$IN" --n "$N" --out "$OUT/orig.bam"
 $PY scripts/strip_kinetics.py --in "$OUT/orig.bam" --out "$OUT/stripped.bam" --model "$MODEL"
 $PY scripts/regenerate_kinetics.py --in "$OUT/stripped.bam" --out "$OUT/regen_s0.bam" --seed 0
-$ST --version | head -1
+$ST --version | awk 'NR==1'
 for f in orig stripped; do $ST view -C -O CRAM -o "$OUT/$f.cram" "$OUT/$f.bam"; done
 {
   echo -e "file\tbytes"

@@ -23,14 +23,14 @@ done
 $PY scripts/roundtrip_compare.py --orig "$OUT/orig.bam" --stripped "$OUT/stripped.bam" \
     --regen "$OUT/regen_s0.bam" --regen2 "$OUT/regen_s1.bam" --model "$MODEL" --out "$OUT/t1"
 eval $( spack load --sh samtools/wvf7267 )
-samtools --version | head -1
+samtools --version | awk 'NR==1'
 for f in orig stripped; do
   samtools view -C -T "$REF" -O CRAM -o "$OUT/$f.cram" "$OUT/$f.bam"
 done
 # extra, not pre-registered: a current samtools (pbtools conda env), labelled separately
 ST2=/home/juanfmacias/software/miniconda3/envs/pbtools/bin/samtools
 if [ -x "$ST2" ]; then
-  $ST2 --version | head -1
+  $ST2 --version | awk 'NR==1'
   for f in orig stripped; do
     $ST2 view -C -T "$REF" -O CRAM -o "$OUT/$f.modern.cram" "$OUT/$f.bam"
   done

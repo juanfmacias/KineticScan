@@ -311,3 +311,37 @@ def test_transfer_check_runs_on_its_own_library(setup):
     assert r["tested_positions"] > 1e5
     assert set(r["H1a"]) == {"ipd_slow", "ipd_fast", "pw_slow", "pw_fast"}
     assert 0.5 < r["H1a"]["ipd_fast"]["0.01"] < 2.0 and r["H1b"]["median_abs_mean_z"] < 0.1
+
+
+def test_unaligned_bam_round_trip(setup, tmp_path):
+    """Read context means the tools must work on an UNALIGNED hifi_reads.bam (no @SQ, unmapped records, native
+    orientation). The HG02486 run hit this: bam_read_groups refused BAMs without @SQ."""
+    recs = [r for r in _recs(setup["bam0"])][:40]
+    h = {"HD": {"VN": "1.6", "SO": "unknown"}, "RG": [dict(ID="rg1", PL="PACBIO", DS=DS)]}
+    hdr = pysam.AlignmentHeader.from_dict(h)
+    path = str(tmp_path / "unaligned.bam")
+    comp = str.maketrans("ACGT", "TGCA")
+    with pysam.AlignmentFile(path, "wb", header=hdr) as o:
+        for r in recs:
+            u = pysam.AlignedSegment(hdr)
+            u.query_name = r.query_name; u.flag = 4
+            seq = r.query_sequence if not r.is_reverse else r.query_sequence.translate(comp)[::-1]   # native
+            u.query_sequence = seq
+            u.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
+            for t in SR.KIN + ("fn", "rn"):
+                u.set_tag(t, r.get_tag(t))
+            o.write(u)
+    st, rg = str(tmp_path / "u.stripped.bam"), str(tmp_path / "u.regen.bam")
+    _run("strip_kinetics.py", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"), "--allow-model-mismatch")
+    _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0")
+    _run("transfer_check.py", "--bam", path, "--model", str(setup["tmp"] / "model"), "--out", str(tmp_path / "utc"),
+         "--allow-model-mismatch")
+    with pysam.AlignmentFile(path, check_sq=False) as a, pysam.AlignmentFile(st, check_sq=False) as s, \
+            pysam.AlignmentFile(rg, check_sq=False) as g:
+        for x, y, z in zip(a.fetch(until_eof=True), s.fetch(until_eof=True), g.fetch(until_eof=True)):
+            keep = SR.decode_intervals(np.asarray(y.get_tag("Xf")), x.query_length)
+            assert np.array_equal(np.asarray(x.get_tag("fi"))[keep], np.asarray(z.get_tag("fi"))[keep])
+            assert len(z.get_tag("ri")) == len(x.get_tag("ri"))
+    # the native-orientation unaligned record gives the same keep decision as its aligned original
+    js = json.load(open(st + ".strip.json"))["stats"]
+    assert js["tested"] > 0

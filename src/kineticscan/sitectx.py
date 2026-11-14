@@ -360,7 +360,7 @@ def provenance_scope() -> str:
 
 def bam_read_groups(bam_path: str):
     """Read groups of a BAM with the chemistry fields of their DS tag."""
-    with pysam.AlignmentFile(bam_path, "rb") as bam:
+    with pysam.AlignmentFile(bam_path, "rb", check_sq=False) as bam:   # unaligned BAMs too
         h = bam.header.to_dict()
     rg = []
     for g in h.get("RG", []):
