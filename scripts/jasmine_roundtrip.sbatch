@@ -16,7 +16,7 @@ echo "host $(hostname) $(date)  node features: $(scontrol show node $(hostname) 
 echo "kineticscan commit $(git rev-parse --short HEAD)  dirty: $(git status --porcelain -- . | wc -l) files"
 $J --version 2>&1 | awk 'NR<=2'
 [ -s "$D/regen_s1.bam" ] || .venv/bin/python scripts/regenerate_kinetics.py --in "$D/stripped.bam" --out "$D/regen_s1.bam" --seed 1
-run() { /usr/bin/time -f "$2 %e s %M KB" $J -j "$SLURM_CPUS_PER_TASK" "$1" "$OUT/$2.bam"; }
+run() { local t0=$SECONDS; $J -j "$SLURM_CPUS_PER_TASK" "$1" "$OUT/$2.bam"; echo "$2 $((SECONDS - t0)) s"; }  # no /usr/bin/time on nodes (job 51006526)
 run "$D/orig.bam" orig_a
 run "$D/orig.bam" orig_b
 run "$D/regen_s0.bam" regen_s0
