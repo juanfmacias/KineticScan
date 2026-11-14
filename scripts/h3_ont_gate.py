@@ -60,6 +60,29 @@ def accumulate(stats, ci, lab, strand, x):
             np.add.at(stats[L][st][2], ci[kk], x[kk] ** 2)
 
 
+BASES = "ACGT"
+
+
+def ctx_name(i):
+    """Context id (C.ctx_id: c-2, c-1, c+2, c+3) -> 'NNCGNN'."""
+    b = [(i >> s) & 3 for s in (6, 4, 2, 0)]
+    return BASES[b[0]] + BASES[b[1]] + "CG" + BASES[b[2]] + BASES[b[3]]
+
+
+def per_context(S1, S2):
+    """Per-context rows (methylated S1 - unmethylated S2): n, means, difference and its SE. S*: (3, NCTX)."""
+    rows = []
+    for i in range(S1.shape[1]):
+        n1, n2 = S1[0, i], S2[0, i]
+        if n1 < 2 or n2 < 2:
+            continue
+        m1, m2 = S1[1, i] / n1, S2[1, i] / n2
+        v1, v2 = max(S1[2, i] / n1 - m1 ** 2, 0), max(S2[2, i] / n2 - m2 ** 2, 0)
+        rows.append(dict(context=ctx_name(i), n_meth=int(n1), n_unmeth=int(n2), mean_meth=m1, mean_unmeth=m2,
+                         delta=m1 - m2, se=float(np.sqrt(v1 / n1 + v2 / n2))))
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", required=True); ap.add_argument("--ont-dir", required=True)
@@ -106,7 +129,17 @@ def main():
         res["gate"][name] = C._matched_delta(np.stack(D[1][st]), np.stack(D[0][st]))
         res["anchor_z"][name] = C._matched_delta(np.stack(Z[1][st]), np.stack(Z[0][st]))
     res["gate_pass"] = all(g["delta"] > 0 and g["p"] < 1e-3 for g in res["gate"].values())
+    tile_prov = json.loads(str(np.load(tiles[0][1].strip())["provenance"])) if tiles else None
+    res["provenance"] = S.provenance(None, dict(vars(a), tiles=len(tiles), tile_provenance_example=tile_prov))
     S.write_json(res, a.out + ".json")
+    # per-6-mer table (figure input): both statistics, both read strands
+    with open(a.out + ".per_context.tsv", "w") as fh:
+        cols = ("context", "n_meth", "n_unmeth", "mean_meth", "mean_unmeth", "delta", "se")
+        fh.write("stat\tstrand\t" + "\t".join(cols) + "\n")
+        for stat, T in (("d", D), ("anchor_z", Z)):
+            for st, name in ((0, "+"), (1, "-")):
+                for r in per_context(np.stack(T[1][st]), np.stack(T[0][st])):
+                    fh.write(f"{stat}\t{name}\t" + "\t".join(str(r[c]) for c in cols) + "\n")
     print(json.dumps(res, indent=1, default=float))
 
 

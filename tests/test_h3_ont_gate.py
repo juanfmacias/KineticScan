@@ -25,3 +25,18 @@ def test_read_labels_and_thresholds(tmp_path):
     assert g.label_of(*lab[300][:2]) == -1     # cov 5 < 10
     assert g.label_of(*lab[400][:2]) == -1     # 0.5 -> middle, dropped
     assert np.isnan(lab[200][2])
+
+
+def test_ctx_name_matches_ctx_id_and_per_context_delta():
+    rc = np.array([0, 1, 1, 2, 3, 2], np.int64)          # A C C G T G: CpG at c=2, 6-mer ACCGTG
+    i = int(g.C.ctx_id(rc, np.array([2]))[0])
+    assert g.ctx_name(i) == "ACCGTG"
+    S1 = np.zeros((3, g.C.NCTX)); S2 = np.zeros((3, g.C.NCTX))
+    for x in (1.0, 2.0, 3.0):
+        S1[:, i] += (1, x, x * x)
+    for x in (0.0, 1.0):
+        S2[:, i] += (1, x, x * x)
+    (r,) = g.per_context(S1, S2)
+    assert r["context"] == "ACCGTG" and r["n_meth"] == 3 and r["n_unmeth"] == 2
+    assert abs(r["delta"] - 1.5) < 1e-12
+    assert abs(r["se"] - np.sqrt((2 / 3) / 3 + 0.25 / 2)) < 1e-12
