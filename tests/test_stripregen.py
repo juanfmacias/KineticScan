@@ -300,3 +300,14 @@ def test_orphan_supplementary_is_stripped_as_its_own_record(setup, tmp_path):
     keep = SR.decode_intervals(np.asarray(s_rec.get_tag("Xf")), sup.query_length)
     assert np.array_equal(np.asarray(sup.get_tag("fi"))[keep], np.asarray(g_rec.get_tag("fi"))[keep])
     assert len(g_rec.get_tag("ri")) == len(sup.get_tag("ri"))
+
+
+def test_transfer_check_runs_on_its_own_library(setup):
+    """transfer_check.py on the library the model was trained on: calibrated near 1 at 1e-2, context means near 0."""
+    out = str(setup["tmp"] / "tc")
+    _run("transfer_check.py", "--bam", setup["bam0"], "--model", str(setup["tmp"] / "model"), "--out", out,
+         "--allow-model-mismatch")
+    r = json.load(open(out + ".json"))
+    assert r["tested_positions"] > 1e5
+    assert set(r["H1a"]) == {"ipd_slow", "ipd_fast", "pw_slow", "pw_fast"}
+    assert 0.5 < r["H1a"]["ipd_fast"]["0.01"] < 2.0 and r["H1b"]["median_abs_mean_z"] < 0.1
