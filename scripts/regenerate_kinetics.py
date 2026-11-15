@@ -14,6 +14,11 @@ REGEN.bam.regen.json.
   [--latent ARLATENT.json --latent-mode uncond|cond]   (kineticscan.arlatent, H4a-AR)
 Correlated draws along each strand through a Gaussian copula: "uncond" draws the latent from its prior, "cond"
 conditions it on the kept null-looking positions. Without --latent the draws are independent, exactly as before.
+
+  [--regen-law FILE]          (H4a-SP F1) draw from this law (fit_nulllaw.py reads --population stripped) instead
+                              of the strip's; flags and redraws still use the strip's law.
+  [--match-strand-moments]    (H4a-SP F2) map each strand's draws onto the strip's stored mean/SD of z (needs a
+                              strip made with --moments).
 """
 import argparse, json, os, sys, time
 import pysam
@@ -29,6 +34,8 @@ def main():
     ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
     ap.add_argument("--latent", default=None)
     ap.add_argument("--latent-mode", choices=("uncond", "cond"), default=None)
+    ap.add_argument("--regen-law", default=None)
+    ap.add_argument("--match-strand-moments", action="store_true")
     a = ap.parse_args()
     if (a.latent is None) != (a.latent_mode is None):
         sys.exit("--latent and --latent-mode go together")
@@ -44,7 +51,14 @@ def main():
         if model.fingerprint != sp["fingerprint"]:
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
         law = NL.load(model, a.nulllaw or sp["nulllaw"])
-        sampler = NL.Sampler(law)
+        regen_law = NL.load(model, a.regen_law) if a.regen_law else law
+        if a.regen_law and regen_law.get("population") != "stripped":
+            sys.exit(f"{a.regen_law} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
+        if a.regen_law and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (
+                float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
+            sys.exit(f"{a.regen_law} was fitted for tau/pad/gap {regen_law['tau']}/{regen_law['pad']}/"
+                     f"{regen_law['gap']}, the strip used {sp['tau']}/{sp['pad']}/{sp['gap']}")
+        sampler = NL.Sampler(regen_law)
         prov = S.provenance(a.inp, dict(vars(a), strip_params=sp, **M.model_provenance(model),
                                         latent_params=latent["params"] if latent else None,
                                         latent_fit=latent.get("provenance") if latent else None))
@@ -64,7 +78,8 @@ def main():
                         sys.exit(f"{rec.query_name}: supplementary record in an unsorted/unindexed BAM")
                     prim = SR.find_primary(lookup, rec)
                 st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]),
-                                         latent=latent, latent_mode=a.latent_mode)
+                                         latent=latent, latent_mode=a.latent_mode,
+                                         match_moments=a.match_strand_moments)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)

@@ -27,6 +27,8 @@ def main():
         else:
             ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
     ap.add_argument("--allow-model-mismatch", action="store_true")
+    ap.add_argument("--moments", action="store_true",
+                    help="H4a-SP F2: store per-strand mean/SD of z over the stripped positions in Xm (9 per strand)")
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
     a = ap.parse_args()
@@ -65,7 +67,8 @@ def main():
                     prim = SR.find_primary(lookup, rec)
                     drop = prim is not None and SR.same_kinetics(prim, rec)
                     tot["supplementary_dropped" if drop else "supplementary_kept_own"] += 1
-                st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop)
+                st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop,
+                                     moments=a.moments)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)

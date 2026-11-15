@@ -95,7 +95,7 @@ def main():
             break
         if not rs.has_tag("Xm"):
             continue
-        xm = np.asarray(rs.get_tag("Xm"), float).reshape(2, 5)
+        xm = SR.xm_array(rs)
         L = ro.query_length
         so_strands = SR._strands(ro); sr_strands = SR._strands(rr)
         for si, ((name, ipd, pw, n, codes), (_, ipd_r, pw_r, _, _)) in enumerate(zip(so_strands, sr_strands)):

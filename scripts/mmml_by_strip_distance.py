@@ -30,7 +30,7 @@ def stripped_forward(rec):
     if not rec.has_tag("Xm"):
         return None
     L = rec.query_length
-    xm = np.asarray(rec.get_tag("Xm"), float).reshape(2, 5)
+    xm = SR.xm_array(rec)
     m = np.zeros(L, bool)
     for si, tag in ((0, "Xf"), (1, "Xr")):
         if xm[si, 0] > 0:

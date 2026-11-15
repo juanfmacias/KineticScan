@@ -444,3 +444,113 @@ def test_latent_regeneration_keeps_kept_values_and_is_deterministic(setup):
                 assert list(np.asarray(r.get_tag("fi"))[keep]) == list(s.get_tag("Xi"))
         r_lat = _stripped_lag1(setup, out["a"], st)
         assert r_lat > 0.15, (mode, r_lat, r_v1)          # latent lag-1 is 0.3 * 0.8 = 0.24 before codec rounding
+
+
+def _strand_z_at(model, rec, ipd, pw, n, off_i, off_p, idx):
+    """Model residual z on a given offset (the regenerator's scale) at forward positions idx."""
+    ctx, ok = SR.windows(SR.native_codes(rec), model.A)
+    nv = np.full(idx.size, n, float)
+    out = []
+    for ch, x, off in (("ipd", ipd, off_i), ("pw", pw, off_p)):
+        mu, var = model.expected(ctx[idx], nv, ch)
+        out.append((np.log1p(SR._to_frames(np.asarray(x))[idx]) - off - mu) / np.sqrt(var))
+    return out
+
+
+def test_strip_moments_leave_the_strip_unchanged_and_match_z(setup, tmp_path):
+    """H4a-SP F2: --moments adds four floats per strand to Xm (mean and SD of z over the stripped positions) and
+    changes nothing else in the strip."""
+    st = str(tmp_path / "stripped_m.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
+         "--allow-model-mismatch", "--moments")
+    orig = _recs(setup["bam"])
+    n_checked = 0
+    for o, a, b in zip(orig, _recs(setup["stripped"]), _recs(st)):
+        for t in ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xs"):
+            assert (a.has_tag(t) == b.has_tag(t)) and (not a.has_tag(t) or list(a.get_tag(t)) == list(b.get_tag(t)))
+        if not a.has_tag("Xm"):
+            continue
+        xa, xb = SR.xm_array(a), SR.xm_array(b)
+        assert xa.shape == (2, 5) and xb.shape == (2, 9)
+        assert np.allclose(xa, xb[:, :5])
+        if xb[0, 0] > 0 and np.isfinite(xb[0, 5]) and o.get_tag("fn") >= 3:
+            so = SR.strand_obs(setup["model"], SR.native_codes(o), np.asarray(o.get_tag("fi")),
+                               np.asarray(o.get_tag("fp")), int(o.get_tag("fn")))
+            keep = SR.decode_intervals(np.asarray(b.get_tag("Xf")), o.query_length)
+            zi, zp = so["z"][~keep], so["z_pw"][~keep]
+            assert np.allclose(xb[0, 5:9], [zi.mean(), zi.std(), zp.mean(), zp.std()], atol=1e-4)
+            n_checked += 1
+    assert n_checked > 50
+    setup["stripped_moments"] = st
+
+
+def test_regeneration_matches_strand_moments(setup, tmp_path):
+    """H4a-SP F2: --match-strand-moments restores kept values exactly, is deterministic, and gives each strand's
+    regenerated z the strip's stored mean and SD (up to codec rounding); it refuses a strip without moments."""
+    st = setup.get("stripped_moments")
+    if st is None:
+        st = str(tmp_path / "stripped_m.bam")
+        _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
+             "--allow-model-mismatch", "--moments")
+    outs = []
+    for tag in ("a", "b"):
+        outs.append(str(tmp_path / f"regen_m_{tag}.bam"))
+        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--match-strand-moments")
+    ra, rb = _recs(outs[0]), _recs(outs[1])
+    assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
+    dm, ds, n = [], [], 0
+    for r, s in zip(ra, _recs(st)):
+        if not s.has_tag("Xm"):
+            continue
+        xm = SR.xm_array(s)
+        keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), r.query_length)
+        assert list(np.asarray(r.get_tag("fi"))[keep]) == list(s.get_tag("Xi"))
+        if xm[0, 0] <= 0 or not np.isfinite(xm[0, 5]):
+            continue
+        idx = np.flatnonzero(~keep)
+        zi, zp = _strand_z_at(setup["model"], r, r.get_tag("fi"), r.get_tag("fp"), int(r.get_tag("fn")),
+                              xm[0, 1], xm[0, 2], idx)
+        dm.append(zi.mean() - xm[0, 5]); ds.append(zi.std() / xm[0, 6] - 1)
+        n += 1
+    assert n > 50
+    assert abs(np.median(dm)) < 0.03 and np.quantile(np.abs(dm), 0.9) < 0.08, np.quantile(np.abs(dm), [0.5, 0.9])
+    assert abs(np.median(ds)) < 0.03 and np.quantile(np.abs(ds), 0.9) < 0.08, np.quantile(np.abs(ds), [0.5, 0.9])
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in",
+                        setup["stripped"], "--out", str(tmp_path / "x.bam"), "--match-strand-moments"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "moments" in r.stderr
+
+
+def test_stripped_population_law(setup, tmp_path):
+    """H4a-SP F1: fit_nulllaw.py reads --population stripped counts only the positions the strip strips (fewer than
+    the tested population, and narrower: the pad/gap-kept neighbourhoods of flags are left out); the law is stamped
+    as such, and regenerate_kinetics.py --regen-law draws from it and refuses a tested-population law."""
+    model = str(setup["tmp"] / "model")
+    tiles = {}
+    for pop in ("tested", "stripped"):
+        tiles[pop] = str(tmp_path / f"{pop}.npz")
+        extra = ["--population", "stripped", "--strip-law", model + ".nulllaw.json"] if pop == "stripped" else []
+        _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model, "--out", tiles[pop],
+             "--max-records", "100000", "--allow-model-mismatch", *extra)
+    nt, ns = (np.load(tiles[p])["mom"] for p in ("tested", "stripped"))
+    assert 0 < ns[0] < nt[0]
+    assert ns[3] / ns[0] - (ns[1] / ns[0]) ** 2 < nt[3] / nt[0] - (nt[1] / nt[0]) ** 2      # var z_ipd
+    law = {}
+    for pop in ("tested", "stripped"):
+        open(tmp_path / f"{pop}.txt", "w").write(tiles[pop] + "\n")
+        law[pop] = str(tmp_path / f"{pop}.law.json")
+        _run("fit_nulllaw.py", "aggregate", "--model", model, "--manifest", str(tmp_path / f"{pop}.txt"),
+             "--out", str(tmp_path / f"{pop}.chk"), "--law-out", law[pop])
+    L = json.load(open(law["stripped"]))
+    assert L["population"] == "stripped" and float(L["tau"]) == 1e-3 and int(L["pad"]) == 10
+    out = str(tmp_path / "regen_f1.bam")
+    _run("regenerate_kinetics.py", "--in", setup["stripped"], "--out", out, "--seed", "0",
+         "--regen-law", law["stripped"])
+    for r, s in zip(_recs(out), _recs(setup["stripped"])):
+        if s.has_tag("Xm"):
+            keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), r.query_length)
+            assert list(np.asarray(r.get_tag("fi"))[keep]) == list(s.get_tag("Xi"))
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in",
+                        setup["stripped"], "--out", str(tmp_path / "y.bam"), "--regen-law", law["tested"]],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "stripped-population" in r.stderr

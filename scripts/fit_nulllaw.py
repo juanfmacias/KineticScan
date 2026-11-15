@@ -39,9 +39,11 @@ def region_acc(bam, ref, model, chrom, start, end, min_passes=None, block=NL.BLO
     return acc
 
 
-def reads_acc(bam, model, skip, nmax, min_passes=None):
+def reads_acc(bam, model, skip, nmax, min_passes=None, strip_law=None, tau=None, pad=None, gap=None):
     """Null-law histograms over whole reads, through stripregen.strand_obs (the keep rule's own z). Record parity
-    (counting primary records from 1, over the whole file) sets the half: odd records -> 0 (fit), even -> 1."""
+    (counting primary records from 1, over the whole file) sets the half: odd records -> 0 (fit), even -> 1.
+    strip_law given (H4a-SP F1): count only the positions the strip strips (tested and not kept by the keep rule
+    with strip_law, tau, pad, gap): the population the regenerator has to reproduce."""
     import pysam
     from kineticscan import stripregen as SR
     if min_passes is None:
@@ -63,6 +65,9 @@ def reads_acc(bam, model, skip, nmax, min_passes=None):
                     continue
                 so = SR.strand_obs(model, codes, ipd, pw, n)
                 keep = so["modelled"] & ~so["cg"] & ~so["censored"]
+                if strip_law is not None and keep.any():
+                    kept, _ = SR.keep_mask(model, strip_law, so, tau, pad, gap)
+                    keep &= ~kept
                 if not keep.any():
                     continue
                 o = dict(pos=np.arange(codes.size), ctx=so["ctx"], n=n, censored=so["censored"])
@@ -84,6 +89,11 @@ def main():
         w.add_argument(k, required=True)
     w.add_argument("--skip-records", type=int, default=0); w.add_argument("--max-records", type=int, required=True)
     w.add_argument("--allow-model-mismatch", action="store_true")
+    w.add_argument("--population", choices=("tested", "stripped"), default="tested",
+                   help="stripped: only positions the strip strips (needs --strip-law; H4a-SP F1 regeneration law)")
+    w.add_argument("--strip-law", default=None)
+    w.add_argument("--tau", type=float, default=1e-3); w.add_argument("--pad", type=int, default=10)
+    w.add_argument("--gap", type=int, default=50)
     g = sub.add_parser("aggregate")
     for k in ("--model", "--manifest", "--out"):
         g.add_argument(k, required=True)
@@ -93,9 +103,19 @@ def main():
     if a.mode == "reads":
         compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], int(model.meta.get("min_passes", 3)),
                                     a.allow_model_mismatch)
-        acc, seen = reads_acc(a.bam, model, a.skip_records, a.max_records)
+        strip_law = None
+        if a.population == "stripped":
+            if not a.strip_law:
+                sys.exit("--population stripped needs --strip-law")
+            strip_law = NL.load(model, a.strip_law)
+        acc, seen = reads_acc(a.bam, model, a.skip_records, a.max_records, strip_law=strip_law, tau=a.tau,
+                              pad=a.pad, gap=a.gap)
         rng = f"records:{a.skip_records + 1}-{a.skip_records + a.max_records}"
-        prov = S.provenance(a.bam, dict(region=rng, kind="reads", compatibility=compat, **M.model_provenance(model)))
+        pop = dict(population=a.population)
+        if strip_law is not None:
+            pop.update(strip_law=os.path.abspath(a.strip_law), tau=a.tau, pad=a.pad, gap=a.gap)
+        prov = S.provenance(a.bam, dict(region=rng, kind="reads", compatibility=compat, **pop,
+                                        **M.model_provenance(model)))
         np.savez_compressed(a.out, **acc, provenance=json.dumps(prov, default=str))
         print(rng, "obs", int(acc["mom"][0]), "molecule-strands", int(acc["n_mol"]), "records seen", seen)
         return
@@ -133,8 +153,16 @@ def main():
     res["leave_one_region_out"] = loro
     final = NL.fit(acc, half=None)
     kinds = {p["params"].get("kind", "region") for _, p in tiles}
+    pops = {p["params"].get("population", "tested") for _, p in tiles}
+    if len(pops) > 1:
+        sys.exit("manifest mixes tested and stripped populations")
     if kinds == {"reads"}:
         final.update(version=3, ipd_slow="law", fit_population="whole reads (stripregen.strand_obs)")
+        if pops == {"stripped"}:
+            sp = tiles[0][1]["params"]
+            final.update(fit_population="stripped positions only (H4a-SP F1): for drawing, not for flagging",
+                         population="stripped", strip_law=sp["strip_law"], tau=sp["tau"], pad=sp["pad"],
+                         gap=sp["gap"])
     elif "reads" in kinds:
         sys.exit("manifest mixes reads tiles and region tiles")
     law_out = a.law_out or a.model + ".nulllaw.json"
