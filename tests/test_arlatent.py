@@ -43,3 +43,23 @@ def test_no_components_is_white():
     rng = np.random.default_rng(3)
     g = AL.draw(rng, [], 50000)
     assert abs(np.corrcoef(g[:-1], g[1:])[0, 1]) < 0.02
+
+
+def test_fit_recovers_known_components(tmp_path):
+    import importlib.util, json, subprocess
+    lags = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50, 75, 100, 200, 500, 1000, 2000]
+    true = [(0.12, 0.45), (0.07, 0.995)]
+    with open(tmp_path / "acf.tsv", "w") as fh:
+        fh.write("stratum\tseries\tscale\tlag\tn\tr\n")
+        for st in AL.STRATA:
+            for se in ("ii", "pp"):
+                for k in lags:
+                    fh.write(f"{st}\t{se}\tg\t{k}\t1000\t{AL.acf(true, [k])[0]}\n")
+    json.dump({"provenance": {"test": True}}, open(tmp_path / "acf.json", "w"))
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts", "fit_arlatent.py")
+    r = subprocess.run([sys.executable, script, "--acf", str(tmp_path / "acf"), "--out", str(tmp_path / "lat.json")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    p = AL.load(str(tmp_path / "lat.json"))
+    c = p["params"]["1"]["ipd"]
+    assert np.max(np.abs(AL.acf(c, lags) - AL.acf(true, lags))) < 0.005
