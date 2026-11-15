@@ -314,3 +314,39 @@ class Sampler:
                 out[mc] = self._draw_fine(rng, w / w.sum(), int(mc.sum()))
             zp[m] = out
         return zi, zp
+
+    def _inv_fine(self, pmf_row, u):
+        """Inverse CDF of the fine-bin law (uniform within a bin): the same distribution as _draw_fine."""
+        c = np.cumsum(pmf_row); tot = c[-1]
+        x = np.asarray(u, float) * tot
+        j = np.clip(np.searchsorted(c, x, side="right"), 0, pmf_row.size - 1)
+        lo_c = np.where(j > 0, c[np.maximum(j - 1, 0)], 0.0)
+        frac = np.clip((x - lo_c) / np.maximum(pmf_row[j], 1e-300), 0, 1)
+        return self.lo[j] + frac * M.DZ
+
+    def _pw_given_row(self, nb, r):
+        """Fine PW pmf given z_ipd's coarse cell r: the two-stage draw of `draw` (cell from the joint row, then a
+        fine bin inside it from the PW marginal; the whole marginal for a cell with no PW mass) as one pmf."""
+        pw = self.pmf["pw"][nb]
+        row = self.joint[nb, r]
+        if row.sum() < self.MIN_ROW:
+            row = self.joint_pooled[r]
+        if row.sum() < self.MIN_ROW:
+            return pw
+        row = row / row.sum()
+        f2c = self.fine_to_coarse
+        Wc = np.bincount(f2c, weights=pw, minlength=NJ)
+        has = Wc > 0
+        out = np.where(has[f2c], row[f2c] * pw / np.where(has[f2c], Wc[f2c], 1.0), 0.0)
+        return out + row[~has].sum() * pw
+
+    def draw_u(self, nb: int, u_ipd: np.ndarray, u_pw: np.ndarray):
+        """Joint draws from given uniforms (a copula's): z_ipd = F_ipd^-1(u_ipd), z_pw = F_pw|cell(z_ipd)^-1(u_pw).
+        Independent uniforms give the same distribution as `draw`."""
+        zi = self._inv_fine(self.pmf["ipd"][nb], u_ipd)
+        zp = np.empty(zi.size)
+        rows = _zjbin(zi)
+        for r in np.unique(rows):
+            m = rows == r
+            zp[m] = self._inv_fine(self._pw_given_row(nb, r), np.asarray(u_pw)[m])
+        return zi, zp

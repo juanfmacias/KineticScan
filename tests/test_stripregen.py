@@ -384,3 +384,63 @@ def test_ipd_slow_source_follows_the_law_version():
     assert np.allclose(NL.ipd_slow_p(Stub(), law, ctx, z, 5), 0.5)
     v3 = dict(law, version=3, ipd_slow="law")
     assert np.allclose(NL.ipd_slow_p(Stub(), v3, ctx, z, 5), NL.p_value(v3, "ipd", "slow", z, np.full(2, Stub().pass_bin(5))))
+
+
+def test_sampler_draw_u_matches_draw(setup):
+    """H4a-AR: the copula path (inverse CDF from given uniforms) has the same distribution as the v1 draw."""
+    from scipy.stats import ks_2samp
+    sm = NL.Sampler(setup["law"])
+    rng = np.random.default_rng(5)
+    k = 100_000
+    for nb in range(len(setup["law"]["channels"]["ipd"]["slow"]["by_pass"])):
+        zi, zp = sm.draw(rng, nb, k)
+        ui, up = sm.draw_u(nb, rng.random(k), rng.random(k))
+        assert ks_2samp(zi, ui).statistic < 0.012
+        assert ks_2samp(zp, up).statistic < 0.012
+        assert abs(np.corrcoef(zi, zp)[0, 1] - np.corrcoef(ui, up)[0, 1]) < 0.02
+
+
+def _stripped_lag1(setup, path, st):
+    """Pooled lag-1 correlation of strip's own z (forward strand) over pairs of adjacent regenerated, tested
+    positions."""
+    x, y = [], []
+    for r in _recs(path):
+        s = st.get(r.query_name + str(r.flag))
+        if s is None or r.get_tag("fn") < 3:
+            continue
+        keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), r.query_length)
+        so = SR.strand_obs(setup["model"], SR.native_codes(r), np.asarray(r.get_tag("fi")),
+                           np.asarray(r.get_tag("fp")), int(r.get_tag("fn")))
+        ok = ~keep & so["modelled"] & ~so["cg"] & ~so["censored"]
+        pair = ok[:-1] & ok[1:]
+        x.append(so["z"][:-1][pair]); y.append(so["z"][1:][pair])
+    x, y = np.concatenate(x), np.concatenate(y)
+    assert x.size > 1000
+    return np.corrcoef(x, y)[0, 1]
+
+
+def test_latent_regeneration_keeps_kept_values_and_is_deterministic(setup):
+    """H4a-AR: --latent cond/uncond restore kept values exactly, are deterministic in the seed, and make the
+    regenerated values correlated along the strand (v1 draws are not)."""
+    tmp = setup["tmp"]
+    lat = str(tmp / "latent.json")
+    params = {s: {"ipd": [[0.3, 0.8]], "pw": [[0.2, 0.8]]} for s in ("1", "2-3", "4-9", ">=10")}
+    json.dump(dict(params=params, provenance={"test": True}), open(lat, "w"))
+    st = {r.query_name + str(r.flag): r for r in _recs(setup["stripped"]) if r.has_tag("Xm")}
+    r_v1 = _stripped_lag1(setup, setup["regen"]["s0"], st)
+    assert abs(r_v1) < 0.05
+    for mode in ("uncond", "cond"):
+        out = {}
+        for tag in ("a", "b"):
+            out[tag] = str(tmp / f"regen_lat_{mode}_{tag}.bam")
+            _run("regenerate_kinetics.py", "--in", setup["stripped"], "--out", out[tag], "--seed", "0",
+                 "--latent", lat, "--latent-mode", mode)
+        ra, rb = _recs(out["a"]), _recs(out["b"])
+        assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
+        for r in ra:
+            s = st.get(r.query_name + str(r.flag))
+            if s is not None:
+                keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), r.query_length)
+                assert list(np.asarray(r.get_tag("fi"))[keep]) == list(s.get_tag("Xi"))
+        r_lat = _stripped_lag1(setup, out["a"], st)
+        assert r_lat > 0.15, (mode, r_lat, r_v1)          # latent lag-1 is 0.3 * 0.8 = 0.24 before codec rounding

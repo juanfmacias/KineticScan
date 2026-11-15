@@ -259,14 +259,17 @@ def _rng(fingerprint: str, qname: str, strand: str, seed: int) -> np.random.Gene
     return np.random.default_rng(int.from_bytes(h[:8], "little"))
 
 
-def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=None, tau=None, max_tries=20):
+def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=None, tau=None, max_tries=20,
+                 u=None):
     """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx.
 
     A stripped position is one the keep rule did NOT flag, so its original value is a draw from the null
     CONDITIONED on all four p-values being >= tau (T0 found this: unconditional draws gave a heavier tail than the
     stripped originals, 99.9% quantile 3.8 vs 3.1 SD). With law and tau given, draws the keep rule would flag are
     redrawn, evaluated on the value as it will be stored (after codec rounding). Draws at the codec cap are always
-    redrawn, since capped values are kept, never stripped. After max_tries, the expectation (z = 0) is used."""
+    redrawn, since capped values are kept, never stripped. After max_tries, the expectation (z = 0) is used.
+    u: optional (u_ipd, u_pw) uniforms for the first draw (correlated regeneration, arlatent); redraws are
+    independent."""
     k = ctx.shape[0]
     nb = model.pass_bin(int(n))
     nvec = np.full(k, n, float)
@@ -276,8 +279,11 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     q = (lambda f: np.rint(np.clip(f, 0, None))) if raw else (lambda f: codec.decode(codec.encode(f)).astype(float))
     fi = np.empty(k); fp = np.empty(k)
     todo = np.arange(k)
-    for _ in range(max_tries):
-        zi, zp = sampler.draw(rng, nb, todo.size)
+    for it in range(max_tries):
+        if it == 0 and u is not None:
+            zi, zp = sampler.draw_u(nb, u[0], u[1])
+        else:
+            zi, zp = sampler.draw(rng, nb, todo.size)
         a = np.expm1(mu[todo] + off_ipd + sd[todo] * zi)
         b = np.expm1(mup[todo] + off_pw + sdp[todo] * zp)
         fi[todo], fp[todo] = a, b
@@ -294,16 +300,19 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     return np.clip(fi, 0, None), np.clip(fp, 0, None)
 
 
-def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, tau=None) -> Dict:
+def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, tau=None, latent=None,
+                      latent_mode=None) -> Dict:
     """Restore full kinetics on one stripped record in place. Supplementary/secondary records need their
     stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws).
-    law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames)."""
+    law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames).
+    latent (arlatent parameters) and latent_mode ("uncond" | "cond"): correlated draws along the strand; "cond"
+    conditions on the kept positions that look null (anchors(): modelled, uncensored, every p >= tau)."""
     st = dict(bases=0, regenerated=0)
     if rec.has_tag("Xs"):
         if primary is None:
             raise ValueError(f"{rec.query_name}: {rec.get_tag('Xs')} record needs its primary to regenerate")
         p = _copy_record(primary)
-        regenerate_record(p, model, sampler, seed, law=law, tau=tau)
+        regenerate_record(p, model, sampler, seed, law=law, tau=tau, latent=latent, latent_mode=latent_mode)
         for t in KIN:
             if p.has_tag(t):
                 v = p.get_tag(t); rec.set_tag(t, array.array(_arr_code(v), list(v)))
@@ -335,8 +344,13 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
                 if not ok[strip].all():
                     raise ValueError(f"{rec.query_name}: stripped position without a model context")
                 rng = _rng(model.fingerprint, rec.query_name, name, seed)
+                u = None
+                if latent is not None:
+                    u = latent_uniforms(model, law, tau, latent, latent_mode, rng, c, ctx, ok, keep, ipd, pw, raw,
+                                        n, xm[si, 1], xm[si, 2])
+                    u = (u[0][strip], u[1][strip])
                 f_i, f_p = _draw_frames(model, sampler, rng, ctx[strip], n, xm[si, 1], xm[si, 2], raw=raw,
-                                        law=law, tau=tau)
+                                        law=law, tau=tau, u=u)
                 if raw:
                     ipd[strip] = np.rint(f_i).astype(np.uint16); pw[strip] = np.rint(f_p).astype(np.uint16)
                 else:
@@ -350,6 +364,42 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
     rec.set_tag("Xm", None)
     rec.set_tag("Xg", f"regenerated:{seed}", "Z")
     return st
+
+
+def anchors(model, law, tau, ctx, ok, keep, ipd, pw, n, off_ipd, off_pw):
+    """Kept positions usable as latent anchors and their (z_ipd, z_pw): modelled, uncensored, and every one of
+    the four p-values >= tau (null-looking; flagged values and strong CpG signal are not anchors)."""
+    L = keep.size
+    a = keep & ok & ~_capped(ipd) & ~_capped(pw)
+    zi = np.full(L, np.nan); zp = np.full(L, np.nan)
+    if not a.any():
+        return a, zi, zp
+    t = np.flatnonzero(a)
+    nv = np.full(t.size, n, float)
+    mu, var = model.expected(ctx[t], nv, "ipd"); mup, varp = model.expected(ctx[t], nv, "pw")
+    zi[t] = (np.log1p(_to_frames(ipd[t])) - off_ipd - mu) / np.sqrt(var)
+    zp[t] = (np.log1p(_to_frames(pw[t])) - off_pw - mup) / np.sqrt(varp)
+    if tau is not None:
+        so = dict(z=zi, z_pw=zp, ctx=ctx, n=n)
+        a[t[min_p(model, law, so, t) < tau]] = False
+    return a, zi, zp
+
+
+def latent_uniforms(model, law, tau, latent, mode, rng, codes, ctx, ok, keep, ipd, pw, raw, n, off_ipd, off_pw):
+    """Per-position copula uniforms (u_ipd, u_pw) over the whole strand (arlatent)."""
+    from . import arlatent as AL
+    L = keep.size
+    par = latent["params"][AL.stratum(n)]
+    nb = np.full(L, model.pass_bin(int(n)))
+    if mode == "cond":
+        a, zi, zp = anchors(model, law, tau, ctx, ok, keep, ipd, pw, n, off_ipd, off_pw)
+        gi = AL.draw(rng, par["ipd"], L, a, AL.from_law_z(law, "ipd", zi[a], nb[a]))
+        gp = AL.draw(rng, par["pw"], L, a, AL.from_law_z(law, "pw", zp[a], nb[a]))
+    elif mode == "uncond":
+        gi = AL.draw(rng, par["ipd"], L); gp = AL.draw(rng, par["pw"], L)
+    else:
+        raise ValueError(f"latent mode {mode!r}: expected 'uncond' or 'cond'")
+    return AL.to_uniform(gi), AL.to_uniform(gp)
 
 
 def _arr_code(v) -> str:

@@ -10,6 +10,10 @@ model, read and strand). Every regenerated record carries Xg:Z:regenerated:<seed
 and the header gets a @PG line. Supplementary/secondary records get their primary's regenerated arrays (looked up
 through the SA tag; an indexed, coordinate-sorted input is needed for those). Writes REGEN.bam and
 REGEN.bam.regen.json.
+
+  [--latent ARLATENT.json --latent-mode uncond|cond]   (kineticscan.arlatent, H4a-AR)
+Correlated draws along each strand through a Gaussian copula: "uncond" draws the latent from its prior, "cond"
+conditions it on the kept null-looking positions. Without --latent the draws are independent, exactly as before.
 """
 import argparse, json, os, sys, time
 import pysam
@@ -23,7 +27,13 @@ def main():
     ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
+    ap.add_argument("--latent", default=None)
+    ap.add_argument("--latent-mode", choices=("uncond", "cond"), default=None)
     a = ap.parse_args()
+    if (a.latent is None) != (a.latent_mode is None):
+        sys.exit("--latent and --latent-mode go together")
+    from kineticscan import arlatent as AL
+    latent = AL.load(a.latent) if a.latent else None
     t0 = time.time()
     with pysam.AlignmentFile(a.inp, "rb", check_sq=False) as b:
         hdr = b.header.to_dict()
@@ -35,7 +45,9 @@ def main():
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
         law = NL.load(model, a.nulllaw or sp["nulllaw"])
         sampler = NL.Sampler(law)
-        prov = S.provenance(a.inp, dict(vars(a), strip_params=sp, **M.model_provenance(model)))
+        prov = S.provenance(a.inp, dict(vars(a), strip_params=sp, **M.model_provenance(model),
+                                        latent_params=latent["params"] if latent else None,
+                                        latent_fit=latent.get("provenance") if latent else None))
         sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"
         pg = dict(ID=f"kineticscan-regenerate.{len(hdr.get('PG', []))}", PN="kineticscan-regenerate",
                   VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
@@ -51,7 +63,8 @@ def main():
                     if lookup is None:
                         sys.exit(f"{rec.query_name}: supplementary record in an unsorted/unindexed BAM")
                     prim = SR.find_primary(lookup, rec)
-                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]))
+                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]),
+                                         latent=latent, latent_mode=a.latent_mode)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)
