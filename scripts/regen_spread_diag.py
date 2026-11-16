@@ -124,7 +124,7 @@ def main():
                     H[(st, ch, w)] += np.histogram(np.clip(z, EDGES[0], EDGES[-1] - 1e-9), EDGES)[0]
                     M1[(st, ch, w)] += (z.size, z.sum(), (z * z).sum())
                 ST[(st, ch)].append((zo.std(), zr.std(), fo.std(), fr.std(), zo.mean(), zr.mean(),
-                                     np.log1p(fo).std(), np.log1p(fr).std()))
+                                     np.log1p(fo).std(), np.log1p(fr).std(), fo.mean(), fr.mean()))
                 # does the residual depend on the expectation? z by bin of mu + offset (expected log1p frames)
                 b = np.clip(np.floor((mu + off) / MU_W).astype(int), 0, MU_NB - 1)
                 for w, z in (("orig", zo), ("regen", zr)):
@@ -163,7 +163,7 @@ def main():
                     rows.append(("pooled", st, ch, f"var_z_{w}", ss_ / n_ - (s_ / n_) ** 2, float("nan")))
             A = np.array(ST[(st, ch)])
             rows.append(("strand", st, ch, "n_strands", A.shape[0], A.shape[0]))
-            for j, nm in ((0, "sd_z"), (2, "sd_frames"), (4, "mean_z"), (6, "sd_log1p_frames")):
+            for j, nm in ((0, "sd_z"), (2, "sd_frames"), (4, "mean_z"), (6, "sd_log1p_frames"), (8, "mean_frames")):
                 rows.append(("strand", st, ch, f"{nm}_mean", A[:, j].mean(), A[:, j + 1].mean()))
                 rows.append(("strand", st, ch, f"{nm}_sd_across_strands", A[:, j].std(), A[:, j + 1].std()))
                 for q in (0.1, 0.5, 0.9):

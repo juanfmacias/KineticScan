@@ -29,9 +29,13 @@ def main():
     ap.add_argument("--allow-model-mismatch", action="store_true")
     ap.add_argument("--moments", action="store_true",
                     help="H4a-SP F2: store per-strand mean/SD of z over the stripped positions in Xm (9 per strand)")
+    ap.add_argument("--frame-moments", action="store_true",
+                    help="H4a-SP4 F4 (needs --moments): also the mean/SD of IPD and PW frames there (13 per strand)")
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
     a = ap.parse_args()
+    if a.frame_moments and not a.moments:
+        sys.exit("--frame-moments needs --moments")
     model = M.ExpectedModel(a.model, molpause=False)
     if model.context != "read" and not a.allow_reference_context:
         sys.exit(f"{a.model} is a {model.context}-context model; strip needs a read-context model (Design_v4 Q1)")
@@ -68,7 +72,7 @@ def main():
                     drop = prim is not None and SR.same_kinetics(prim, rec)
                     tot["supplementary_dropped" if drop else "supplementary_kept_own"] += 1
                 st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop,
-                                     moments=a.moments)
+                                     moments=a.moments, frame_moments=a.frame_moments)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)

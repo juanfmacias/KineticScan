@@ -631,3 +631,84 @@ def test_expectation_stratified_law_fits_and_regenerates(setup, tmp_path):
                         setup["bam0"], "--model", model, "--out", str(tmp_path / "x.npz"), "--max-records", "10",
                         "--allow-model-mismatch", "--expect-strata"], capture_output=True, text=True)
     assert r.returncode != 0 and "stripped" in r.stderr
+
+
+def test_solve_frame_map_recovers_a_known_map():
+    """H4a-SP4 F4: the per-strand solve finds the (m, g) that produced a frame mean and SD, and reports failure for a
+    target outside the gain range."""
+    rng = np.random.default_rng(3)
+    k = 4000
+    base = rng.uniform(2.0, 4.5, k); s = rng.uniform(0.3, 0.6, k); dz = rng.standard_normal(k)
+    for m_true, g_true in ((0.1, 1.15), (-0.2, 0.85), (0.0, 1.0)):
+        f = np.clip(np.expm1(base + s * (m_true + dz * g_true)), 0, None)
+        m, g, ok = SR.solve_frame_map(base, s, dz, f.mean(), f.std(), 0.0, 1.0)
+        assert ok and abs(m - m_true) < 1e-3 and abs(g - g_true) < 1e-3, (m, g)
+    f = np.clip(np.expm1(base + s * dz), 0, None)
+    m, g, ok = SR.solve_frame_map(base, s, dz, f.mean(), 50 * f.std(), 0.0, 1.0)
+    assert not ok and g <= SR.FRAME_G[1] + 1e-9
+
+
+def test_frame_moments_strip_and_regeneration(setup, tmp_path):
+    """H4a-SP4 F4: --frame-moments adds four floats per strand (13) and changes nothing else (first 9 as the F2
+    strip); --match-strand-frames restores kept values exactly, is deterministic, gives each strand's regenerated
+    frames the stored mean and SD (up to codec rounding and redraws), counts solve fallbacks, refuses an F2-only strip
+    and is exclusive with --match-strand-moments."""
+    model = str(setup["tmp"] / "model")
+    f2 = setup.get("stripped_moments")
+    if f2 is None:
+        f2 = str(tmp_path / "stripped_m.bam")
+        _run("strip_kinetics.py", "--in", setup["bam"], "--out", f2, "--model", model, "--allow-model-mismatch",
+             "--moments")
+    st = str(tmp_path / "stripped_f.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+         "--moments", "--frame-moments")
+    n_checked = 0
+    for o, a, b in zip(_recs(setup["bam"]), _recs(f2), _recs(st)):
+        for t in ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xs"):
+            assert (a.has_tag(t) == b.has_tag(t)) and (not a.has_tag(t) or list(a.get_tag(t)) == list(b.get_tag(t)))
+        if not a.has_tag("Xm"):
+            continue
+        xa, xb = SR.xm_array(a), SR.xm_array(b)
+        assert xa.shape == (2, 9) and xb.shape == (2, 13)
+        assert np.array_equal(xa, xb[:, :9], equal_nan=True)
+        if xb[0, 0] > 0 and np.isfinite(xb[0, 9]) and o.get_tag("fn") >= 3:
+            keep = SR.decode_intervals(np.asarray(b.get_tag("Xf")), o.query_length)
+            so = SR.strand_obs(setup["model"], SR.native_codes(o), np.asarray(o.get_tag("fi")),
+                               np.asarray(o.get_tag("fp")), int(o.get_tag("fn")))
+            s = ~keep & np.isfinite(so["z"]) & np.isfinite(so["z_pw"])
+            fi = SR._to_frames(np.asarray(o.get_tag("fi")))[s].astype(float)
+            fp = SR._to_frames(np.asarray(o.get_tag("fp")))[s].astype(float)
+            assert np.allclose(xb[0, 9:13], [fi.mean(), fi.std(), fp.mean(), fp.std()], rtol=1e-4)
+            n_checked += 1
+    assert n_checked > 50
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "compare_strips.py"), "--a", f2, "--b", st,
+                        "--out", str(tmp_path / "cmp.json")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    outs = []
+    for tag in ("a", "b"):
+        outs.append(str(tmp_path / f"regen_f_{tag}.bam"))
+        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--match-strand-frames")
+    ra, rb = _recs(outs[0]), _recs(outs[1])
+    assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
+    js = json.load(open(outs[0] + ".regen.json"))
+    tot = js["stats"]
+    assert tot["frame_strands"] > 50 and tot["frame_fallback"] <= 0.05 * tot["frame_strands"], tot
+    dm, ds = [], []
+    for r_, s_ in zip(ra, _recs(st)):
+        if not s_.has_tag("Xm"):
+            continue
+        xm = SR.xm_array(s_)
+        keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
+        assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
+        if xm[0, 0] <= 0 or not np.isfinite(xm[0, 9]):
+            continue
+        fi = SR._to_frames(np.asarray(r_.get_tag("fi")))[~keep].astype(float)
+        dm.append(fi.mean() / xm[0, 9] - 1); ds.append(fi.std() / xm[0, 10] - 1)
+    assert len(dm) > 50
+    for d in (dm, ds):
+        assert abs(np.median(d)) < 0.03 and np.quantile(np.abs(d), 0.9) < 0.08, np.quantile(np.abs(d), [0.5, 0.9])
+    for args, word in ((["--in", f2, "--match-strand-frames"], "frame"),
+                       (["--in", st, "--match-strand-frames", "--match-strand-moments"], "exclusive")):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), *args,
+                            "--out", str(tmp_path / "x.bam")], capture_output=True, text=True)
+        assert r.returncode != 0 and word in r.stderr, r.stderr[-300:]

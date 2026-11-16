@@ -222,22 +222,40 @@ def strip_moments(so: Dict, keep: np.ndarray):
     return [float(zi.mean()), float(zi.std()), float(zp.mean()), float(zp.std())]
 
 
+def strip_frame_moments(so: Dict, keep: np.ndarray):
+    """[mean IPD frames, SD IPD frames, mean PW frames, SD PW frames] over the same positions as strip_moments
+    (H4a-SP4 F4): the stored values, decoded. NaN if too few."""
+    if "z" not in so:
+        return [np.nan] * 4
+    s = ~keep & np.isfinite(so["z"]) & np.isfinite(so["z_pw"])
+    if s.sum() < MIN_MOMENT_N:
+        return [np.nan] * 4
+    fi, fp = np.expm1(so["y_ipd"][s]), np.expm1(so["y_pw"][s])
+    return [float(fi.mean()), float(fi.std()), float(fp.mean()), float(fp.std())]
+
+
 def xm_array(rec) -> np.ndarray:
-    """The Xm tag as (2, K): K = 5 (no moments) or 9 (with the H4a-SP F2 strip moments)."""
+    """The Xm tag as (2, K): K = 5 (no moments), 9 (with the H4a-SP F2 strip moments) or 13 (and the H4a-SP4 F4
+    frame moments)."""
     xm = np.asarray(rec.get_tag("Xm"), float)
-    if xm.size not in (10, 18):
-        raise ValueError(f"{rec.query_name}: Xm has {xm.size} values, expected 10 or 18")
+    if xm.size not in (10, 18, 26):
+        raise ValueError(f"{rec.query_name}: Xm has {xm.size} values, expected 10, 18 or 26")
     return xm.reshape(2, -1)
 
 
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
-                 min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False) -> Dict:
+                 min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False,
+                 frame_moments: bool = False) -> Dict:
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
     moments (H4a-SP F2): Xm carries 9 floats per strand instead of 5; the extra four are the mean and SD of z (IPD,
     then PW) over the positions this strip strips, NaN if fewer than MIN_MOMENT_N. Kept intervals and values are
-    unchanged."""
+    unchanged.
+    frame_moments (H4a-SP4 F4, needs moments): four more per strand (13): mean and SD of IPD then PW frames at the same
+    positions."""
+    if frame_moments and not moments:
+        raise ValueError("frame_moments needs moments (Xm layout: 5 + 4 z moments + 4 frame moments)")
     st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
               why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, kept_by_flag=0)
     if not any(rec.has_tag(t) for t in KIN):
@@ -254,7 +272,7 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         if ipd is None:
             rec.set_tag(ivtag, array.array("I", [])); xm += [0, 0, 0, 1, 0]
             if moments:
-                xm += [np.nan] * 4
+                xm += [np.nan] * (8 if frame_moments else 4)
             continue
         L = ipd.size
         if n < min_passes:
@@ -270,6 +288,8 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         xm += [2 if dt == "H" else 1, so["off_ipd"], so["off_pw"], 1.0, nflag]
         if moments:
             xm += strip_moments(so, keep)
+            if frame_moments:
+                xm += strip_frame_moments(so, keep)
         st["bases"] += L; st["kept"] += int(keep.sum()); st["flagged"] += nflag; st["strands"] += 1
         st["tested"] += int(so["tested"].sum()); st["always_kept"] += int(L - so["tested"].sum())
         # why untested positions are kept (first reason that applies, in this order)
@@ -290,8 +310,49 @@ def _rng(fingerprint: str, qname: str, strand: str, seed: int) -> np.random.Gene
     return np.random.default_rng(int.from_bytes(h[:8], "little"))
 
 
+FRAME_TOL, FRAME_ITERS, FRAME_G = 1e-4, 12, (0.2, 5.0)
+
+
+def solve_frame_map(base, s, dz, M_, S_, m0, g0, tol=FRAME_TOL, iters=FRAME_ITERS, g_range=FRAME_G):
+    """H4a-SP4 F4: (m, g, converged) such that f = expm1(base + s * (m + dz * g)), clipped at 0, has mean M_ and SD
+    S_. dz: the strand's centred draws. 2-D Newton on (m, log g) with a finite-difference Jacobian and step halving,
+    from (m0, g0); g is kept in g_range."""
+    if not (M_ > 0 and S_ > 0) or dz.size < 2:
+        return m0, g0, False
+    lo, hi = np.log(g_range[0]), np.log(g_range[1])
+
+    def F(x):
+        f = np.clip(np.expm1(base + s * (x[0] + dz * np.exp(x[1]))), 0, None)
+        return np.array([f.mean() / M_ - 1.0, f.std() / S_ - 1.0])
+
+    x = np.array([m0, np.clip(np.log(max(g0, 1e-12)), lo, hi)])
+    r = F(x)
+    h = 1e-5
+    for _ in range(iters):
+        if np.abs(r).max() < tol:
+            return float(x[0]), float(np.exp(x[1])), True
+        J = np.column_stack([(F(x + [h, 0]) - r) / h, (F(x + [0, h]) - r) / h])
+        try:
+            step = np.linalg.solve(J, -r)
+        except np.linalg.LinAlgError:
+            break
+        t = 1.0
+        for _ in range(6):
+            xn = x + t * step
+            xn[1] = np.clip(xn[1], lo, hi)
+            rn = F(xn)
+            if np.abs(rn).max() < np.abs(r).max():
+                break
+            t /= 2
+        else:
+            break
+        x, r = xn, rn
+    ok = bool(np.abs(r).max() < tol)
+    return float(x[0]), float(np.exp(x[1])), ok
+
+
 def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=None, tau=None, max_tries=20,
-                 u=None, moments=None):
+                 u=None, moments=None, frame_moments=None, info=None):
     """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx.
 
     A stripped position is one the keep rule did NOT flag, so its original value is a draw from the null
@@ -302,7 +363,10 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     u: optional (u_ipd, u_pw) uniforms for the first draw (correlated regeneration, arlatent); redraws are
     independent.
     moments: optional (mean z_ipd, SD z_ipd, mean z_pw, SD z_pw) from the strip (H4a-SP F2): the strand's accepted
-    draws are mapped affinely onto them. Without it the draws (and the rng stream) are as before."""
+    draws are mapped affinely onto them. Without it the draws (and the rng stream) are as before.
+    frame_moments: optional (mean, SD of IPD frames, mean, SD of PW frames) from the strip (H4a-SP4 F4): the same
+    affine map in z, with (m, g) solved so the frames (before the codec) have that mean and SD; z moments, if given,
+    are only the solve's start. A failed solve falls back to the z map (or none); info counts strands and fallbacks."""
     k = ctx.shape[0]
     nb = model.pass_bin(int(n))
     nvec = np.full(k, n, float)
@@ -344,14 +408,28 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
         if todo.size == 0:
             break
     Zi[todo] = 0.0; Zp[todo] = 0.0                       # after max_tries: the expectation
-    if moments is not None and k >= 2 and np.all(np.isfinite(moments)):
+    use_f = frame_moments is not None and k >= 2 and np.all(np.isfinite(frame_moments))
+    use_z = moments is not None and k >= 2 and np.all(np.isfinite(moments))
+    if frame_moments is not None and info is not None:
+        info["frame_strands"] = info.get("frame_strands", 0) + int(use_f)
+    if use_z or use_f:
         # H4a-SP F2: map this strand's accepted draws affinely onto the strip's stored mean and SD of z;
-        # positions the map pushes into a flag are redrawn through the same map, then set to the stored mean
-        maps = []
-        for Z, m, s in ((Zi, moments[0], moments[1]), (Zp, moments[2], moments[3])):
+        # H4a-SP4 F4: the same map family, (m, g) solved so the regenerated frames have the stored mean and SD.
+        # Positions the map pushes into a flag are redrawn through the same map, then set to the map's centre.
+        maps, centres = [], []
+        for ch, Z, base, s in ((0, Zi, mu + off_ipd, sd), (1, Zp, mup + off_pw, sdp)):
             c, d = Z.mean(), Z.std()
-            g = s / d if d > 0 else 1.0
-            maps.append((lambda z, c=c, g=g, m=m: m + (z - c) * g))
+            if use_z:
+                m, g = moments[2 * ch], (moments[2 * ch + 1] / d if d > 0 else 1.0)
+            else:
+                m, g = c, 1.0
+            if use_f:
+                mf, gf, ok = solve_frame_map(base, s, Z - c, frame_moments[2 * ch], frame_moments[2 * ch + 1], m, g)
+                if ok:
+                    m, g = mf, gf
+                elif info is not None:
+                    info["frame_fallback"] = info.get("frame_fallback", 0) + 1
+            maps.append((lambda z, c=c, g=g, m=m: m + (z - c) * g)); centres.append(m)
         Zi, Zp = maps[0](Zi), maps[1](Zp)
         todo = np.flatnonzero(bad_at(np.arange(k), Zi, Zp))
         for it in range(max_tries):
@@ -361,25 +439,31 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
             zi, zp = maps[0](zi), maps[1](zp)
             Zi[todo], Zp[todo] = zi, zp
             todo = todo[bad_at(todo, zi, zp)]
-        Zi[todo] = moments[0]; Zp[todo] = moments[2]
+        Zi[todo] = centres[0]; Zp[todo] = centres[1]
     fi = np.expm1(mu + off_ipd + sd * Zi); fp = np.expm1(mup + off_pw + sdp * Zp)
     return np.clip(fi, 0, None), np.clip(fp, 0, None)
 
 
 def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, tau=None, latent=None,
-                      latent_mode=None, match_moments: bool = False) -> Dict:
+                      latent_mode=None, match_moments: bool = False, match_frames: bool = False) -> Dict:
     """Restore full kinetics on one stripped record in place. Supplementary/secondary records need their
     stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws).
     law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames).
     latent (arlatent parameters) and latent_mode ("uncond" | "cond"): correlated draws along the strand; "cond"
-    conditions on the kept positions that look null (anchors(): modelled, uncensored, every p >= tau)."""
+    conditions on the kept positions that look null (anchors(): modelled, uncensored, every p >= tau).
+    match_moments (H4a-SP F2) / match_frames (H4a-SP4 F4): map each strand's draws onto the strip's stored z / frame
+    moments; exclusive."""
+    if match_moments and match_frames:
+        raise ValueError("match_moments and match_frames are exclusive")
     st = dict(bases=0, regenerated=0)
+    if match_frames:
+        st.update(frame_strands=0, frame_fallback=0)
     if rec.has_tag("Xs"):
         if primary is None:
             raise ValueError(f"{rec.query_name}: {rec.get_tag('Xs')} record needs its primary to regenerate")
         p = _copy_record(primary)
         regenerate_record(p, model, sampler, seed, law=law, tau=tau, latent=latent, latent_mode=latent_mode,
-                          match_moments=match_moments)
+                          match_moments=match_moments, match_frames=match_frames)
         for t in KIN:
             if p.has_tag(t):
                 v = p.get_tag(t); rec.set_tag(t, array.array(_arr_code(v), list(v)))
@@ -391,6 +475,8 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
     xm = xm_array(rec)
     if match_moments and xm.shape[1] < 9:
         raise ValueError(f"{rec.query_name}: match_moments needs a strip made with moments (Xm has no moments)")
+    if match_frames and xm.shape[1] < 13:
+        raise ValueError(f"{rec.query_name}: match_frames needs a strip made with --frame-moments (Xm has none)")
     codes = native_codes(rec)
     L = codes.size
     for si, (name, ivtag, itag, ptag, out_i, out_p, ntag) in enumerate((
@@ -420,7 +506,9 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
                     u = (u[0][strip], u[1][strip])
                 f_i, f_p = _draw_frames(model, sampler, rng, ctx[strip], n, xm[si, 1], xm[si, 2], raw=raw,
                                         law=law, tau=tau, u=u,
-                                        moments=xm[si, 5:9] if match_moments else None)
+                                        moments=xm[si, 5:9] if (match_moments or match_frames) else None,
+                                        frame_moments=xm[si, 9:13] if match_frames else None,
+                                        info=st if match_frames else None)
                 if raw:
                     ipd[strip] = np.rint(f_i).astype(np.uint16); pw[strip] = np.rint(f_p).astype(np.uint16)
                 else:

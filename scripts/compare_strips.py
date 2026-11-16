@@ -3,7 +3,8 @@
 
   compare_strips.py --a STRIP_A.bam --b STRIP_B.bam --out OUT.json
 
-Every record: same name and flag, same Xf/Xr/Xi/Xj/Xp/Xq/Xs, same first five Xm values per strand (float32 exact).
+Every record: same name and flag, same Xf/Xr/Xi/Xj/Xp/Xq/Xs, same first five Xm values per strand (float32 exact),
+and the same F2 z moments (Xm 6-9, NaN-aware) when both strips have them (H4a-SP4: an F4 strip against an F2 one).
 Exits 1 on the first difference. Writes OUT.json (records, strands with moments, strands with NaN moments).
 """
 import argparse, os, sys
@@ -38,10 +39,13 @@ def main():
                 mx, my = SR.xm_array(x), SR.xm_array(y)
                 if not np.array_equal(mx[:, :5], my[:, :5]):
                     sys.exit(f"record {n} {x.query_name}: Xm first five differ")
-                if my.shape[1] == 9:
+                if mx.shape[1] >= 9 and my.shape[1] >= 9 and not np.array_equal(mx[:, 5:9], my[:, 5:9],
+                                                                                 equal_nan=True):
+                    sys.exit(f"record {n} {x.query_name}: Xm z moments differ")
+                if my.shape[1] >= 9:
                     for si in range(2):
                         if my[si, 0] > 0:
-                            ok = np.all(np.isfinite(my[si, 5:9]))
+                            ok = np.all(np.isfinite(my[si, 5:my.shape[1]]))
                             with_m += ok; nan_m += not ok
         if next(ia, None) is not None or next(ib, None) is not None:
             sys.exit(f"record counts differ after {n}")

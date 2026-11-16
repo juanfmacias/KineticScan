@@ -19,6 +19,9 @@ conditions it on the kept null-looking positions. Without --latent the draws are
                               of the strip's; flags and redraws still use the strip's law.
   [--match-strand-moments]    (H4a-SP F2) map each strand's draws onto the strip's stored mean/SD of z (needs a
                               strip made with --moments).
+  [--match-strand-frames]     (H4a-SP4 F4) the same per-strand map, solved so each strand's regenerated frames have
+                              the strip's stored frame mean/SD (needs a strip made with --moments --frame-moments).
+                              Exclusive with --match-strand-moments. Solve fallbacks are counted in the JSON.
 """
 import argparse, json, os, sys, time
 import pysam
@@ -36,7 +39,10 @@ def main():
     ap.add_argument("--latent-mode", choices=("uncond", "cond"), default=None)
     ap.add_argument("--regen-law", default=None)
     ap.add_argument("--match-strand-moments", action="store_true")
+    ap.add_argument("--match-strand-frames", action="store_true")
     a = ap.parse_args()
+    if a.match_strand_moments and a.match_strand_frames:
+        sys.exit("--match-strand-moments and --match-strand-frames are exclusive")
     if (a.latent is None) != (a.latent_mode is None):
         sys.exit("--latent and --latent-mode go together")
     from kineticscan import arlatent as AL
@@ -67,6 +73,8 @@ def main():
                   VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
         hdr = SR.regen_header(hdr, pg)
         tot = dict(records=0, bases=0, regenerated=0, supplementary_or_secondary=0)
+        if a.match_strand_frames:
+            tot.update(frame_strands=0, frame_fallback=0)
         lookup = pysam.AlignmentFile(a.inp, "rb") if sorted_ else None
         with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
             for rec in b.fetch(until_eof=True):
@@ -79,7 +87,8 @@ def main():
                     prim = SR.find_primary(lookup, rec)
                 st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]),
                                          latent=latent, latent_mode=a.latent_mode,
-                                         match_moments=a.match_strand_moments)
+                                         match_moments=a.match_strand_moments,
+                                         match_frames=a.match_strand_frames)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)
