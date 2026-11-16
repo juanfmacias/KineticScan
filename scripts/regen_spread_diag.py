@@ -140,6 +140,8 @@ def main():
                     z = so[key][idx]
                     M1.setdefault((st, ch, w), np.zeros(3))
                     M1[(st, ch, w)] += (z.size, z.sum(), (z * z).sum())
+    if not off_dev:
+        sys.exit("no strand had kinetics in all three inputs (an --orig without fi/ri, e.g. a Jasmine output?)")
     rows = []
     for st in STRATA:
         for ch in ("ipd", "pw"):
