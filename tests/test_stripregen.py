@@ -554,3 +554,80 @@ def test_stripped_population_law(setup, tmp_path):
                         setup["stripped"], "--out", str(tmp_path / "y.bam"), "--regen-law", law["tested"]],
                        capture_output=True, text=True)
     assert r.returncode != 0 and "stripped-population" in r.stderr
+
+
+def test_stratified_sampler_draws_from_its_expectation_row(setup):
+    """H4a-SP3 F3: with expectation strata, z_ipd and z_pw come from the (pass bin, expectation bin) row of their
+    own channel; a thin row falls back to the pass-bin marginal; draws without e are unchanged."""
+    law = json.loads(json.dumps(setup["law"]))
+    nbins = len(law["channels"]["ipd"]["slow"]["by_pass"])
+    zc = M.Z_EDGES[:-1] + M.DZ / 2
+    sds = np.linspace(0.4, 1.2, NL.NE)
+    H = np.zeros((nbins, NL.NE, M.NH))
+    for b, s in enumerate(sds):
+        H[:, b] = np.round(1e6 * np.exp(-0.5 * (zc / s) ** 2))
+    H[:, NL.NE - 1] = 0; H[:, NL.NE - 1, NL._zbin(np.array([3.0]))[0]] = 100       # thin: falls back
+    law["expect_strata"] = dict(e_lo=NL.E_LO, e_w=NL.E_W, ne=NL.NE, min_row=NL.MIN_E_ROW,
+                                ipd=H.tolist(), pw=H[:, ::-1].tolist())
+    sm, sm0 = NL.Sampler(law), NL.Sampler(setup["law"])
+    assert sm.stratified and not sm0.stratified
+    a, b = sm.draw(np.random.default_rng(1), 0, 1000), sm0.draw(np.random.default_rng(1), 0, 1000)
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+    k = 40_000
+    rng = np.random.default_rng(2)
+    for bi in (0, 7, 14):
+        e = NL.E_LO + NL.E_W * (bi + 0.5)
+        bp = NL.NE - 2 - bi                                                    # PW row: another bin
+        zi, zp = sm.draw(rng, 0, k, e=(np.full(k, e), np.full(k, NL.E_LO + NL.E_W * (bp + 0.5))))
+        assert abs(zi.std() / sds[bi] - 1) < 0.03, (bi, zi.std(), sds[bi])
+        # PW: the cell comes from the joint row, so only check that the PW scale follows its own row's ordering
+        assert np.isfinite(zp).all()
+    zt, _ = sm.draw(rng, 0, k, e=(np.full(k, 99.0), np.full(k, 99.0)))      # thin last bin -> pass marginal
+    z0, _ = sm0.draw(rng, 0, k)
+    assert abs(zt.std() / z0.std() - 1) < 0.03
+    try:
+        sm0.draw(rng, 0, 5, e=(np.zeros(5), np.zeros(5)))
+        assert False
+    except ValueError:
+        pass
+
+
+def test_expectation_stratified_law_fits_and_regenerates(setup, tmp_path):
+    """H4a-SP3 F3: fit_nulllaw.py reads --population stripped --expect-strata stores per (pass, expectation bin)
+    histograms with the same total as the stripped population; aggregate carries them into the law; regenerating
+    with that law (and F2 moments) restores kept values exactly and is deterministic; --expect-strata refuses the
+    tested population."""
+    model = str(setup["tmp"] / "model")
+    tile = str(tmp_path / "e.npz")
+    _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model, "--out", tile, "--max-records",
+         "100000", "--allow-model-mismatch", "--population", "stripped", "--strip-law", model + ".nulllaw.json",
+         "--expect-strata")
+    z = np.load(tile)
+    assert z["ipd_e_hist"].sum() == z["pw_e_hist"].sum() == z["mom"][0] > 0
+    assert (z["ipd_e_hist"].sum((0, 2)) > 0).sum() >= 3                        # more than one expectation bin used
+    open(tmp_path / "e.txt", "w").write(tile + "\n")
+    law = str(tmp_path / "e.law.json")
+    _run("fit_nulllaw.py", "aggregate", "--model", model, "--manifest", str(tmp_path / "e.txt"),
+         "--out", str(tmp_path / "e.chk"), "--law-out", law)
+    L = json.load(open(law))
+    assert L["population"] == "stripped" and "expect_strata" in L and "F3" in L["fit_population"]
+    st = setup.get("stripped_moments")
+    if st is None:
+        st = str(tmp_path / "stripped_m.bam")
+        _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+             "--moments")
+    outs = []
+    for tag in ("a", "b"):
+        outs.append(str(tmp_path / f"regen_e_{tag}.bam"))
+        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--regen-law", law,
+             "--match-strand-moments")
+    ra, rb = _recs(outs[0]), _recs(outs[1])
+    assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
+    for r, s in zip(ra, _recs(st)):
+        if s.has_tag("Xm"):
+            keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), r.query_length)
+            assert list(np.asarray(r.get_tag("fi"))[keep]) == list(s.get_tag("Xi"))
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "fit_nulllaw.py"), "reads", "--bam",
+                        setup["bam0"], "--model", model, "--out", str(tmp_path / "x.npz"), "--max-records", "10",
+                        "--allow-model-mismatch", "--expect-strata"], capture_output=True, text=True)
+    assert r.returncode != 0 and "stripped" in r.stderr

@@ -322,13 +322,22 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
             bad |= min_p(model, law, so, np.arange(idx.size)) < tau
         return bad
 
+    # H4a-SP3 F3: a stratified law draws z by each channel's expected log1p frames (mu + strand offset)
+    strat = getattr(sampler, "stratified", False)
+    ei, ep = mu + off_ipd, mup + off_pw
+
+    def draw(idx):
+        return sampler.draw(rng, nb, idx.size, e=(ei[idx], ep[idx])) if strat else sampler.draw(rng, nb, idx.size)
+
     Zi = np.zeros(k); Zp = np.zeros(k)
     todo = np.arange(k)
     for it in range(max_tries):
         if it == 0 and u is not None:
+            if strat:
+                raise ValueError("correlated (latent) draws are not implemented for a stratified law")
             zi, zp = sampler.draw_u(nb, u[0], u[1])
         else:
-            zi, zp = sampler.draw(rng, nb, todo.size)
+            zi, zp = draw(todo)
         Zi[todo], Zp[todo] = zi, zp
         bad = bad_at(todo, zi, zp)
         todo = todo[bad]
@@ -348,7 +357,7 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
         for it in range(max_tries):
             if todo.size == 0:
                 break
-            zi, zp = sampler.draw(rng, nb, todo.size)
+            zi, zp = draw(todo)
             zi, zp = maps[0](zi), maps[1](zp)
             Zi[todo], Zp[todo] = zi, zp
             todo = todo[bad_at(todo, zi, zp)]

@@ -35,6 +35,24 @@ ALPHAS = (1e-2, 1e-3, 1e-4, 1e-5)
 # 5-8x more than chance, NullLaw_v2ref_HG01081_s4.md)
 ZJ_EDGES = np.arange(-10.0, 20.0 + 0.25, 0.5)
 NJ = ZJ_EDGES.size - 1
+# H4a-SP3 F3: regeneration histograms stratified by each channel's expected log1p frames (mu + strand offset);
+# 0.25-wide bins from E_LO, the outer bins absorb the rest. Rows with fewer than MIN_E_ROW fall back to the pass bin.
+E_LO, E_W, NE = 2.0, 0.25, 16
+MIN_E_ROW = 2000
+
+
+def ebin(e):
+    return np.clip(np.floor((np.asarray(e, float) - E_LO) / E_W).astype(np.int64), 0, NE - 1)
+
+
+def empty_e(model: M.ExpectedModel) -> Dict[str, np.ndarray]:
+    return {f"{ch}_e_hist": np.zeros((model.nb, NE, M.NH), np.int64) for ch in CHANNELS}
+
+
+def accumulate_e(acc, nb: int, e_ipd, e_pw, zi, zp) -> None:
+    """Add z at positions with expectations e_ipd / e_pw (log1p frames, offset included) to the F3 histograms."""
+    for ch, e, z in (("ipd", e_ipd, zi), ("pw", e_pw, zp)):
+        np.add.at(acc[f"{ch}_e_hist"], (np.full(z.size, nb), ebin(e), _zbin(z)), 1)
 
 
 def empty(model: M.ExpectedModel) -> Dict[str, np.ndarray]:
@@ -133,6 +151,9 @@ def fit(acc: Dict, half: int = 0, min_tail: int = MIN_TAIL) -> Dict:
     if "joint" in acc:
         law["joint"] = acc["joint"].tolist()
         law["joint_edges"] = ZJ_EDGES.tolist()
+    if "ipd_e_hist" in acc:                                          # F3 strata: both halves, counts as is
+        law["expect_strata"] = dict(e_lo=E_LO, e_w=E_W, ne=NE, min_row=MIN_E_ROW,
+                                    **{ch: acc[f"{ch}_e_hist"].tolist() for ch in CHANNELS})
     for ch in CHANNELS:
         H = acc[f"{ch}_hist"]
         H = H.sum(0) if half is None else H[half]
@@ -285,13 +306,35 @@ class Sampler:
         self.joint_pooled = self.joint.sum(0)
         # fine PW bin -> coarse cell
         self.fine_to_coarse = _zjbin(zs + M.DZ / 2)
+        # H4a-SP3 F3: per (pass bin, expectation bin) fine pmfs; thin rows fall back to the pass-bin marginal
+        self.e = None
+        es = law.get("expect_strata")
+        if es is not None:
+            if (float(es["e_lo"]), float(es["e_w"]), int(es["ne"])) != (E_LO, E_W, NE):
+                raise ValueError("null law expectation strata do not match this version of nulllaw")
+            self.e = {}
+            for ch in CHANNELS:
+                H = np.asarray(es[ch], float)                           # NB x NE x NH
+                n = H.sum(2, keepdims=True)
+                self.e[ch] = np.where(n >= float(es["min_row"]), H / np.maximum(n, 1), self.pmf[ch][:, None, :])
+            self._pw_cache = {}
+
+    @property
+    def stratified(self) -> bool:
+        return self.e is not None
 
     def _draw_fine(self, rng, pmf_row, k):
         j = rng.choice(pmf_row.size, size=k, p=pmf_row)
         return self.lo[j] + rng.random(k) * M.DZ
 
-    def draw(self, rng: np.random.Generator, nb: int, k: int):
-        """k joint draws for one pass bin. Returns (z_ipd, z_pw)."""
+    def draw(self, rng: np.random.Generator, nb: int, k: int, e=None):
+        """k joint draws for one pass bin. Returns (z_ipd, z_pw).
+        e: optional (expected log1p IPD frames, expected log1p PW frames) per draw, offset included (H4a-SP3 F3);
+        needs a stratified law. Without it the draws and the rng stream are as before."""
+        if e is not None:
+            if self.e is None:
+                raise ValueError("expectation-stratified draws need a law fitted with --expect-strata")
+            return self._draw_e(rng, nb, ebin(e[0]), ebin(e[1]))
         zi = self._draw_fine(rng, self.pmf["ipd"][nb], k)
         zp = np.empty(k)
         rows = _zjbin(zi)
@@ -324,10 +367,30 @@ class Sampler:
         frac = np.clip((x - lo_c) / np.maximum(pmf_row[j], 1e-300), 0, 1)
         return self.lo[j] + frac * M.DZ
 
-    def _pw_given_row(self, nb, r):
+    def _draw_e(self, rng, nb, bi, bp):
+        """F3: z_ipd by inverse CDF from its (pass, expectation) row; z_pw from the joint row of z_ipd's coarse cell,
+        fine bin from the PW (pass, expectation) row inside that cell."""
+        k = bi.size
+        zi = np.empty(k); zp = np.empty(k)
+        ui, up = rng.random(k), rng.random(k)
+        for b in np.unique(bi):
+            m = bi == b
+            zi[m] = self._inv_fine(self.e["ipd"][nb, b], ui[m])
+        key = _zjbin(zi) * NE + bp
+        for kk in np.unique(key):
+            m = key == kk
+            r, b = divmod(int(kk), NE)
+            ck = (nb, r, b)
+            if ck not in self._pw_cache:
+                self._pw_cache[ck] = self._pw_given_row(nb, r, self.e["pw"][nb, b])
+            zp[m] = self._inv_fine(self._pw_cache[ck], up[m])
+        return zi, zp
+
+    def _pw_given_row(self, nb, r, pw=None):
         """Fine PW pmf given z_ipd's coarse cell r: the two-stage draw of `draw` (cell from the joint row, then a
-        fine bin inside it from the PW marginal; the whole marginal for a cell with no PW mass) as one pmf."""
-        pw = self.pmf["pw"][nb]
+        fine bin inside it from the PW marginal; the whole marginal for a cell with no PW mass) as one pmf.
+        pw: the fine PW marginal to use (default: the pass bin's)."""
+        pw = self.pmf["pw"][nb] if pw is None else pw
         row = self.joint[nb, r]
         if row.sum() < self.MIN_ROW:
             row = self.joint_pooled[r]
