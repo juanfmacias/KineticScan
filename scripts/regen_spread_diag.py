@@ -14,7 +14,9 @@ original strand's offset and the model's expectation (the scale the regenerator 
 Reported per pass stratum and channel:
   pooled  - quantiles and variance of z, original vs regenerated. A difference here is the law's marginal
             (shape, or transfer from the fit sample).
-  strand  - per-strand SD of z and of frames, original vs regenerated (mean over strands, and the spread of the
+  by_mu   - mean and variance of z in bins of the expectation (mu + offset, log1p frames). If z matches per strand
+            but frames do not, the residual depends on the expectation in the original and not in the draws.
+  strand  - per-strand SD of z, of frames and of log1p frames, original vs regenerated (mean over strands, and the spread of the
             per-strand SD across strands). If the pooled variances agree but original strands vary in their own
             scale while regenerated ones all get the pooled scale, the frame-scale per-read SD is biased by mixing
             (one law for strands of different noise level), not by the law's shape.
@@ -30,6 +32,7 @@ from kineticscan import codec, sitectx as S, sitemodel as M, nulllaw as NL, stri
 STRATA = ("1", "2-3", "4-9", ">=10")
 Q = (0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 0.999)
 EDGES = np.linspace(-8, 12, 2001)                     # z histogram, 0.01 bins (clipped)
+MU_W, MU_NB = 0.25, 32                                # bins of expected log1p frames (mu + offset), 0..8
 
 
 def stratum(n):
@@ -85,6 +88,7 @@ def main():
     H = {(s, ch, w): np.zeros(EDGES.size - 1) for s in STRATA for ch in ("ipd", "pw") for w in ("orig", "regen")}
     M1 = {(s, ch, w): np.zeros(3) for s in STRATA for ch in ("ipd", "pw") for w in ("orig", "regen")}  # n, s, ss
     ST = {(s, ch): [] for s in STRATA for ch in ("ipd", "pw")}   # per strand: sdz_o, sdz_r, sdf_o, sdf_r, mz_o, mz_r
+    MB = {}                                                     # (stratum, ch, who, mu bin) -> n, sum z, sum z^2
     off_dev = []
     n_rec = 0
     for ro, rs, rr in triples(a, model, law):
@@ -119,7 +123,13 @@ def main():
                 for w, z in (("orig", zo), ("regen", zr)):
                     H[(st, ch, w)] += np.histogram(np.clip(z, EDGES[0], EDGES[-1] - 1e-9), EDGES)[0]
                     M1[(st, ch, w)] += (z.size, z.sum(), (z * z).sum())
-                ST[(st, ch)].append((zo.std(), zr.std(), fo.std(), fr.std(), zo.mean(), zr.mean()))
+                ST[(st, ch)].append((zo.std(), zr.std(), fo.std(), fr.std(), zo.mean(), zr.mean(),
+                                     np.log1p(fo).std(), np.log1p(fr).std()))
+                # does the residual depend on the expectation? z by bin of mu + offset (expected log1p frames)
+                b = np.clip(np.floor((mu + off) / MU_W).astype(int), 0, MU_NB - 1)
+                for w, z in (("orig", zo), ("regen", zr)):
+                    acc = MB.setdefault((st, ch, w), np.zeros((MU_NB, 3)))
+                    np.add.at(acc, b, np.stack([np.ones_like(z), z, z * z], 1))
             # the population the regenerator's law is conditioned on: tested and unflagged (min_p >= tau), whether
             # stripped or kept by the pad / gap rules around a flag
             t = np.flatnonzero(so["modelled"] & ~so["cg"] & ~so["censored"])
@@ -151,7 +161,7 @@ def main():
                     rows.append(("pooled", st, ch, f"var_z_{w}", ss_ / n_ - (s_ / n_) ** 2, float("nan")))
             A = np.array(ST[(st, ch)])
             rows.append(("strand", st, ch, "n_strands", A.shape[0], A.shape[0]))
-            for j, nm in ((0, "sd_z"), (2, "sd_frames"), (4, "mean_z")):
+            for j, nm in ((0, "sd_z"), (2, "sd_frames"), (4, "mean_z"), (6, "sd_log1p_frames")):
                 rows.append(("strand", st, ch, f"{nm}_mean", A[:, j].mean(), A[:, j + 1].mean()))
                 rows.append(("strand", st, ch, f"{nm}_sd_across_strands", A[:, j].std(), A[:, j + 1].std()))
                 for q in (0.1, 0.5, 0.9):
@@ -159,6 +169,14 @@ def main():
                                  float(np.quantile(A[:, j + 1], q))))
             rows.append(("strand", st, ch, "corr_sd_z_orig_regen", float(np.corrcoef(A[:, 0], A[:, 1])[0, 1]), 0))
             rows.append(("strand", st, ch, "corr_mean_z_orig_regen", float(np.corrcoef(A[:, 4], A[:, 5])[0, 1]), 0))
+            mo, mr = MB[(st, ch, "orig")], MB[(st, ch, "regen")]
+            for i in range(MU_NB):
+                if mo[i, 0] < 1000:
+                    continue
+                lab = f"[{i * MU_W:.2f},{(i + 1) * MU_W:.2f})"
+                for nm, f in (("n", lambda a: a[0]), ("mean_z", lambda a: a[1] / a[0]),
+                              ("var_z", lambda a: a[2] / a[0] - (a[1] / a[0]) ** 2)):
+                    rows.append((f"by_mu{lab}", st, ch, nm, f(mo[i]), f(mr[i]) if mr[i, 0] > 0 else float("nan")))
     with open(a.out + ".tsv", "w") as out:
         out.write("section\tstratum\tchannel\tstat\torig\tregen\n")
         for r in rows:
