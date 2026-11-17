@@ -311,6 +311,7 @@ def _rng(fingerprint: str, qname: str, strand: str, seed: int) -> np.random.Gene
 
 
 FRAME_TOL, FRAME_ITERS, FRAME_G = 1e-4, 12, (0.2, 5.0)
+FRAME_ROUND_TOL = 2e-3           # H4a-SP4b: achieved stored-value moments within 0.2% of the strip's
 
 
 def solve_frame_map(base, s, dz, M_, S_, m0, g0, tol=FRAME_TOL, iters=FRAME_ITERS, g_range=FRAME_G):
@@ -352,7 +353,7 @@ def solve_frame_map(base, s, dz, M_, S_, m0, g0, tol=FRAME_TOL, iters=FRAME_ITER
 
 
 def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=None, tau=None, max_tries=20,
-                 u=None, moments=None, frame_moments=None, info=None):
+                 u=None, moments=None, frame_moments=None, info=None, frame_rounds=1):
     """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx.
 
     A stripped position is one the keep rule did NOT flag, so its original value is a draw from the null
@@ -366,7 +367,8 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     draws are mapped affinely onto them. Without it the draws (and the rng stream) are as before.
     frame_moments: optional (mean, SD of IPD frames, mean, SD of PW frames) from the strip (H4a-SP4 F4): the same
     affine map in z, with (m, g) solved so the frames (before the codec) have that mean and SD; z moments, if given,
-    are only the solve's start. A failed solve falls back to the z map (or none); info counts strands and fallbacks."""
+    are only the solve's start. A failed solve falls back to the z map (or none); info counts strands and fallbacks.
+    frame_rounds (H4a-SP4b F4b): rounds of target correction on the stored values; 1 is F4 exactly."""
     k = ctx.shape[0]
     nb = model.pass_bin(int(n))
     nvec = np.full(k, n, float)
@@ -416,36 +418,61 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
         # H4a-SP F2: map this strand's accepted draws affinely onto the strip's stored mean and SD of z;
         # H4a-SP4 F4: the same map family, (m, g) solved so the regenerated frames have the stored mean and SD.
         # Positions the map pushes into a flag are redrawn through the same map, then set to the map's centre.
-        maps, centres = [], []
-        for ch, Z, base, s in ((0, Zi, mu + off_ipd, sd), (1, Zp, mup + off_pw, sdp)):
-            c, d = Z.mean(), Z.std()
-            if use_z:
-                m, g = moments[2 * ch], (moments[2 * ch + 1] / d if d > 0 else 1.0)
-            else:
-                m, g = c, 1.0
-            if use_f:
-                mf, gf, ok = solve_frame_map(base, s, Z - c, frame_moments[2 * ch], frame_moments[2 * ch + 1], m, g)
-                if ok:
-                    m, g = mf, gf
-                elif info is not None:
-                    info["frame_fallback"] = info.get("frame_fallback", 0) + 1
-            maps.append((lambda z, c=c, g=g, m=m: m + (z - c) * g)); centres.append(m)
-        Zi, Zp = maps[0](Zi), maps[1](Zp)
-        todo = np.flatnonzero(bad_at(np.arange(k), Zi, Zp))
-        for it in range(max_tries):
-            if todo.size == 0:
+        # H4a-SP4b F4b: with frame_rounds > 1, the achieved mean and SD of the stored values (after redraws and the
+        # codec) are measured and the solve's targets corrected by stored/achieved, up to frame_rounds rounds on the
+        # same underlying draws. One round is F4 exactly (same draws, same rng stream).
+        Ui, Up = Zi.copy(), Zp.copy()                    # the underlying (unmapped) draws
+        target = np.asarray(frame_moments, float) if use_f else None
+        T = target.copy() if use_f else None
+        rounds = max(1, int(frame_rounds)) if use_f else 1
+        for rnd in range(rounds):
+            maps, centres, cs, failed = [], [], [], 0
+            for ch, U, base, s in ((0, Ui, mu + off_ipd, sd), (1, Up, mup + off_pw, sdp)):
+                c, d = U.mean(), U.std()
+                if use_z:
+                    m, g = moments[2 * ch], (moments[2 * ch + 1] / d if d > 0 else 1.0)
+                else:
+                    m, g = c, 1.0
+                if use_f:
+                    mf, gf, ok = solve_frame_map(base, s, U - c, T[2 * ch], T[2 * ch + 1], m, g)
+                    if ok:
+                        m, g = mf, gf
+                    else:
+                        failed += 1
+                maps.append((lambda z, c=c, g=g, m=m: m + (z - c) * g)); centres.append(m); cs.append(c)
+            Zi, Zp = maps[0](Ui), maps[1](Up)
+            todo = np.flatnonzero(bad_at(np.arange(k), Zi, Zp))
+            for it in range(max_tries):
+                if todo.size == 0:
+                    break
+                zi, zp = draw(todo)
+                Ui[todo], Up[todo] = zi, zp
+                zi, zp = maps[0](zi), maps[1](zp)
+                Zi[todo], Zp[todo] = zi, zp
+                todo = todo[bad_at(todo, zi, zp)]
+            Zi[todo] = centres[0]; Zp[todo] = centres[1]
+            Ui[todo] = cs[0]; Up[todo] = cs[1]           # the underlying value that maps to the centre
+            if rounds == 1:
                 break
-            zi, zp = draw(todo)
-            zi, zp = maps[0](zi), maps[1](zp)
-            Zi[todo], Zp[todo] = zi, zp
-            todo = todo[bad_at(todo, zi, zp)]
-        Zi[todo] = centres[0]; Zp[todo] = centres[1]
+            qi = q(np.clip(np.expm1(mu + off_ipd + sd * Zi), 0, None))
+            qp = q(np.clip(np.expm1(mup + off_pw + sdp * Zp), 0, None))
+            ach = np.array([qi.mean(), qi.std(), qp.mean(), qp.std()])
+            off = np.abs(ach / target - 1) if np.all(ach > 0) else np.full(4, np.inf)
+            if np.all(off < FRAME_ROUND_TOL) or rnd == rounds - 1 or not np.all(ach > 0):
+                break
+            T = T * target / ach
+        if use_f and info is not None:
+            info["frame_fallback"] = info.get("frame_fallback", 0) + failed
+            if rounds > 1:
+                info["frame_rounds_used"] = info.get("frame_rounds_used", 0) + rnd + 1
+                info["frame_outside_tol"] = info.get("frame_outside_tol", 0) + int(not np.all(off < FRAME_ROUND_TOL))
     fi = np.expm1(mu + off_ipd + sd * Zi); fp = np.expm1(mup + off_pw + sdp * Zp)
     return np.clip(fi, 0, None), np.clip(fp, 0, None)
 
 
 def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, tau=None, latent=None,
-                      latent_mode=None, match_moments: bool = False, match_frames: bool = False) -> Dict:
+                      latent_mode=None, match_moments: bool = False, match_frames: bool = False,
+                      frame_rounds: int = 1) -> Dict:
     """Restore full kinetics on one stripped record in place. Supplementary/secondary records need their
     stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws).
     law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames).
@@ -458,12 +485,14 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
     st = dict(bases=0, regenerated=0)
     if match_frames:
         st.update(frame_strands=0, frame_fallback=0)
+        if frame_rounds > 1:
+            st.update(frame_rounds_used=0, frame_outside_tol=0)
     if rec.has_tag("Xs"):
         if primary is None:
             raise ValueError(f"{rec.query_name}: {rec.get_tag('Xs')} record needs its primary to regenerate")
         p = _copy_record(primary)
         regenerate_record(p, model, sampler, seed, law=law, tau=tau, latent=latent, latent_mode=latent_mode,
-                          match_moments=match_moments, match_frames=match_frames)
+                          match_moments=match_moments, match_frames=match_frames, frame_rounds=frame_rounds)
         for t in KIN:
             if p.has_tag(t):
                 v = p.get_tag(t); rec.set_tag(t, array.array(_arr_code(v), list(v)))
@@ -508,7 +537,7 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
                                         law=law, tau=tau, u=u,
                                         moments=xm[si, 5:9] if (match_moments or match_frames) else None,
                                         frame_moments=xm[si, 9:13] if match_frames else None,
-                                        info=st if match_frames else None)
+                                        info=st if match_frames else None, frame_rounds=frame_rounds)
                 if raw:
                     ipd[strip] = np.rint(f_i).astype(np.uint16); pw[strip] = np.rint(f_p).astype(np.uint16)
                 else:

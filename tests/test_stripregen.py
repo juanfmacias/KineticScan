@@ -712,3 +712,40 @@ def test_frame_moments_strip_and_regeneration(setup, tmp_path):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), *args,
                             "--out", str(tmp_path / "x.bam")], capture_output=True, text=True)
         assert r.returncode != 0 and word in r.stderr, r.stderr[-300:]
+
+
+def test_frame_rounds_correct_the_stored_moments(setup, tmp_path):
+    """H4a-SP4b F4b: --frame-rounds 1 is F4 exactly; --frame-rounds 4 brings each strand's stored (codec-rounded,
+    redrawn) IPD and PW frames closer to the strip's frame moments, keeps kept values exactly, and reports rounds."""
+    st = str(tmp_path / "stripped_f.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
+         "--allow-model-mismatch", "--moments", "--frame-moments")
+    outs = {}
+    for name, extra in (("f4", []), ("r1", ["--frame-rounds", "1"]), ("r4", ["--frame-rounds", "4"])):
+        outs[name] = str(tmp_path / f"regen_{name}.bam")
+        _run("regenerate_kinetics.py", "--in", st, "--out", outs[name], "--seed", "0", "--match-strand-frames",
+             *extra)
+    assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) and list(x.get_tag("fp")) == list(y.get_tag("fp"))
+               for x, y in zip(_recs(outs["f4"]), _recs(outs["r1"])))
+    tot = json.load(open(outs["r4"] + ".regen.json"))["stats"]
+    assert tot["frame_rounds_used"] >= tot["frame_strands"] * 2, tot      # two channels' worth of rounds per strand
+    err = {}
+    for name in ("r1", "r4"):
+        e = []
+        for r_, s_ in zip(_recs(outs[name]), _recs(st)):
+            if not s_.has_tag("Xm"):
+                continue
+            xm = SR.xm_array(s_)
+            keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
+            assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
+            if xm[0, 0] <= 0 or not np.isfinite(xm[0, 9]):
+                continue
+            fi = SR._to_frames(np.asarray(r_.get_tag("fi")))[~keep].astype(float)
+            fp = SR._to_frames(np.asarray(r_.get_tag("fp")))[~keep].astype(float)
+            e.append(np.abs([fi.mean() / xm[0, 9] - 1, fi.std() / xm[0, 10] - 1,
+                             fp.mean() / xm[0, 11] - 1, fp.std() / xm[0, 12] - 1]))
+        err[name] = np.array(e)
+    assert len(err["r4"]) > 50
+    med1, med4 = np.median(err["r1"], 0), np.median(err["r4"], 0)
+    assert np.all(med4 <= med1 + 1e-9), (med1, med4)
+    assert np.all(med4 < 0.005), med4

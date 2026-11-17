@@ -22,6 +22,8 @@ conditions it on the kept null-looking positions. Without --latent the draws are
   [--match-strand-frames]     (H4a-SP4 F4) the same per-strand map, solved so each strand's regenerated frames have
                               the strip's stored frame mean/SD (needs a strip made with --moments --frame-moments).
                               Exclusive with --match-strand-moments. Solve fallbacks are counted in the JSON.
+  [--frame-rounds R]          (H4a-SP4b F4b, with --match-strand-frames) up to R rounds correcting the solve's
+                              targets by the achieved stored-value moments (after redraws and codec); 1 = F4.
 """
 import argparse, json, os, sys, time
 import pysam
@@ -40,9 +42,14 @@ def main():
     ap.add_argument("--regen-law", default=None)
     ap.add_argument("--match-strand-moments", action="store_true")
     ap.add_argument("--match-strand-frames", action="store_true")
+    ap.add_argument("--frame-rounds", type=int, default=1)
     a = ap.parse_args()
     if a.match_strand_moments and a.match_strand_frames:
         sys.exit("--match-strand-moments and --match-strand-frames are exclusive")
+    if a.frame_rounds != 1 and not a.match_strand_frames:
+        sys.exit("--frame-rounds needs --match-strand-frames")
+    if a.frame_rounds < 1:
+        sys.exit("--frame-rounds must be >= 1")
     if (a.latent is None) != (a.latent_mode is None):
         sys.exit("--latent and --latent-mode go together")
     from kineticscan import arlatent as AL
@@ -75,6 +82,8 @@ def main():
         tot = dict(records=0, bases=0, regenerated=0, supplementary_or_secondary=0)
         if a.match_strand_frames:
             tot.update(frame_strands=0, frame_fallback=0)
+            if a.frame_rounds > 1:
+                tot.update(frame_rounds_used=0, frame_outside_tol=0)
         lookup = pysam.AlignmentFile(a.inp, "rb") if sorted_ else None
         with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
             for rec in b.fetch(until_eof=True):
@@ -88,7 +97,7 @@ def main():
                 st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]),
                                          latent=latent, latent_mode=a.latent_mode,
                                          match_moments=a.match_strand_moments,
-                                         match_frames=a.match_strand_frames)
+                                         match_frames=a.match_strand_frames, frame_rounds=a.frame_rounds)
                 for k in st:
                     tot[k] += st[k]
                 o.write(rec)
