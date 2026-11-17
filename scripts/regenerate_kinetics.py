@@ -65,6 +65,9 @@ def main():
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
         law = NL.load(model, a.nulllaw or sp["nulllaw"])
         regen_law = NL.load(model, a.regen_law) if a.regen_law else law
+        if regen_law.get("standardized") and not (a.match_strand_moments or a.match_strand_frames):
+            sys.exit("a per-strand standardized law (H4a-SP5 F5) is a shape: it needs --match-strand-moments or "
+                     "--match-strand-frames")
         if a.regen_law and regen_law.get("population") != "stripped":
             sys.exit(f"{a.regen_law} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
         if a.regen_law and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (

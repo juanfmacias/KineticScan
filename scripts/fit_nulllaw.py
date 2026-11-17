@@ -40,13 +40,17 @@ def region_acc(bam, ref, model, chrom, start, end, min_passes=None, block=NL.BLO
 
 
 def reads_acc(bam, model, skip, nmax, min_passes=None, strip_law=None, tau=None, pad=None, gap=None,
-              expect_strata=False):
+              expect_strata=False, standardize=False):
     """Null-law histograms over whole reads, through stripregen.strand_obs (the keep rule's own z). Record parity
     (counting primary records from 1, over the whole file) sets the half: odd records -> 0 (fit), even -> 1.
     strip_law given (H4a-SP F1): count only the positions the strip strips (tested and not kept by the keep rule
     with strip_law, tau, pad, gap): the population the regenerator has to reproduce.
     expect_strata (H4a-SP3 F3): also histogram z by pass bin and each channel's expected log1p frames (mu + strand
-    offset), both halves, for the stratified regeneration law."""
+    offset), both halves, for the stratified regeneration law.
+    standardize (H4a-SP5 F5): histogram each strand's u = (z - mean) / SD instead of z, the mean and SD taken over the
+    counted positions (the strip's own F2 moments); strands with fewer than SR.MIN_MOMENT_N such positions are
+    skipped. The law is then the within-strand SHAPE, which the per-strand map scales; pooled z also carries the
+    spread of strand scales (a scale mixture, heavier-tailed than any one strand)."""
     import pysam
     from kineticscan import stripregen as SR
     if min_passes is None:
@@ -75,8 +79,18 @@ def reads_acc(bam, model, skip, nmax, min_passes=None, strip_law=None, tau=None,
                     keep &= ~kept
                 if not keep.any():
                     continue
+                zi, zp = so["z"], so["z_pw"]
+                if standardize:
+                    use = keep & np.isfinite(zi) & np.isfinite(zp)
+                    if use.sum() < SR.MIN_MOMENT_N:
+                        continue
+                    si, sp = zi[use].std(), zp[use].std()
+                    if not (si > 0 and sp > 0):
+                        continue
+                    zi = (zi - zi[use].mean()) / si
+                    zp = (zp - zp[use].mean()) / sp
                 o = dict(pos=np.arange(codes.size), ctx=so["ctx"], n=n, censored=so["censored"])
-                NL.accumulate(acc, model, o, dict(z=so["z"], z_pw=so["z_pw"], cg=so["cg"]), keep, half=half)
+                NL.accumulate(acc, model, o, dict(z=zi, z_pw=zp, cg=so["cg"]), keep, half=half)
                 if expect_strata:                       # the same positions NL.accumulate counts
                     use = keep & ~so["cg"] & np.isfinite(so["z"]) & np.isfinite(so["z_pw"]) & ~so["censored"]
                     if use.any():
@@ -106,6 +120,8 @@ def main():
     w.add_argument("--strip-law", default=None)
     w.add_argument("--tau", type=float, default=1e-3); w.add_argument("--pad", type=int, default=10)
     w.add_argument("--gap", type=int, default=50)
+    w.add_argument("--standardize-strands", action="store_true",
+                   help="histogram per-strand standardized z (H4a-SP5 F5; needs --population stripped)")
     w.add_argument("--expect-strata", action="store_true",
                    help="also histogram z by expected log1p frames (H4a-SP3 F3; needs --population stripped)")
     g = sub.add_parser("aggregate")
@@ -124,10 +140,14 @@ def main():
             strip_law = NL.load(model, a.strip_law)
         if a.expect_strata and a.population != "stripped":
             sys.exit("--expect-strata is for the stripped-population regeneration law")
+        if a.standardize_strands and (a.population != "stripped" or a.expect_strata):
+            sys.exit("--standardize-strands needs --population stripped and no --expect-strata")
         acc, seen = reads_acc(a.bam, model, a.skip_records, a.max_records, strip_law=strip_law, tau=a.tau,
-                              pad=a.pad, gap=a.gap, expect_strata=a.expect_strata)
+                              pad=a.pad, gap=a.gap, expect_strata=a.expect_strata,
+                              standardize=a.standardize_strands)
         rng = f"records:{a.skip_records + 1}-{a.skip_records + a.max_records}"
-        pop = dict(population=a.population, expect_strata=bool(a.expect_strata))
+        pop = dict(population=a.population, expect_strata=bool(a.expect_strata),
+                   standardized=bool(a.standardize_strands))
         if strip_law is not None:
             pop.update(strip_law=os.path.abspath(a.strip_law), tau=a.tau, pad=a.pad, gap=a.gap)
         prov = S.provenance(a.bam, dict(region=rng, kind="reads", compatibility=compat, **pop,
@@ -174,6 +194,8 @@ def main():
         sys.exit("manifest mixes tested and stripped populations")
     if len({bool(p["params"].get("expect_strata", False)) for _, p in tiles}) > 1:
         sys.exit("manifest mixes tiles with and without expectation strata")
+    if len({bool(p["params"].get("standardized", False)) for _, p in tiles}) > 1:
+        sys.exit("manifest mixes standardized and unstandardized tiles")
     if kinds == {"reads"}:
         final.update(version=3, ipd_slow="law", fit_population="whole reads (stripregen.strand_obs)")
         if pops == {"stripped"}:
@@ -183,6 +205,9 @@ def main():
                          gap=sp["gap"])
             if sp.get("expect_strata"):
                 final["fit_population"] += "; z stratified by expected log1p frames (H4a-SP3 F3)"
+            if sp.get("standardized"):
+                final["standardized"] = True
+                final["fit_population"] += "; per-strand standardized z (H4a-SP5 F5): a shape, needs a per-strand map"
     elif "reads" in kinds:
         sys.exit("manifest mixes reads tiles and region tiles")
     law_out = a.law_out or a.model + ".nulllaw.json"

@@ -749,3 +749,37 @@ def test_frame_rounds_correct_the_stored_moments(setup, tmp_path):
     med1, med4 = np.median(err["r1"], 0), np.median(err["r4"], 0)
     assert np.all(med4 <= med1 + 1e-9), (med1, med4)
     assert np.all(med4 < 0.005), med4
+
+
+def test_standardized_strand_law(setup, tmp_path):
+    """H4a-SP5 F5: fit_nulllaw.py reads --population stripped --standardize-strands histograms each strand's
+    standardized z (pooled mean 0, variance 1 over the counted positions); the law is stamped standardized;
+    regeneration refuses it without a per-strand map and, with --match-strand-frames, keeps kept values exactly."""
+    model = str(setup["tmp"] / "model")
+    tile = str(tmp_path / "u.npz")
+    _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model, "--out", tile, "--max-records",
+         "100000", "--allow-model-mismatch", "--population", "stripped", "--strip-law", model + ".nulllaw.json",
+         "--standardize-strands")
+    n, si, sp, sii, spp, _ = np.load(tile)["mom"]
+    assert n > 0
+    assert abs(si / n) < 1e-6 and abs(sp / n) < 1e-6
+    assert abs(sii / n - 1) < 1e-6 and abs(spp / n - 1) < 1e-6
+    open(tmp_path / "u.txt", "w").write(tile + "\n")
+    law = str(tmp_path / "u.law.json")
+    _run("fit_nulllaw.py", "aggregate", "--model", model, "--manifest", str(tmp_path / "u.txt"),
+         "--out", str(tmp_path / "u.chk"), "--law-out", law)
+    L = json.load(open(law))
+    assert L["standardized"] is True and "F5" in L["fit_population"]
+    st = str(tmp_path / "stripped_f.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+         "--moments", "--frame-moments")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in", st,
+                        "--out", str(tmp_path / "y.bam"), "--regen-law", law], capture_output=True, text=True)
+    assert r.returncode != 0 and "standardized" in r.stderr
+    out = str(tmp_path / "regen_u.bam")
+    _run("regenerate_kinetics.py", "--in", st, "--out", out, "--seed", "0", "--regen-law", law,
+         "--match-strand-frames", "--frame-rounds", "4")
+    for r_, s_ in zip(_recs(out), _recs(st)):
+        if s_.has_tag("Xm"):
+            keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
+            assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
