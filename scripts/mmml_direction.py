@@ -19,7 +19,7 @@ import pysam
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from kineticscan import sitectx as S  # noqa: E402
+from kineticscan import sitectx as S, stripregen as SR  # noqa: E402
 
 _s = importlib.util.spec_from_file_location("mbsd", os.path.join(HERE, "mmml_by_strip_distance.py"))
 D = importlib.util.module_from_spec(_s); _s.loader.exec_module(D)
@@ -69,10 +69,14 @@ def main():
     ap = argparse.ArgumentParser()
     for k in ("--stripped", "--orig", "--s0", "--s1", "--out"):
         ap.add_argument(k, required=True)
-    ap.add_argument("--near-max", type=int, default=10, help="10 + the strip's --cg-extra")
+    ap.add_argument("--near-max", type=int, default=None,
+                    help="default: 10 + the strip's cg_extra from the stripped BAM header (0 if absent)")
     a = ap.parse_args()
     acc = new_acc()
     fh = [pysam.AlignmentFile(f, "rb", check_sq=False) for f in (a.stripped, a.orig, a.s0, a.s1)]
+    if a.near_max is None:
+        sp = SR.strip_params_from_header(fh[0].header.to_dict()) or {}
+        a.near_max = 10 + int(sp.get("cg_extra", 0))
     its = [(r for r in f.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary)) for f in fh]
     reads = skipped = 0
     for rs, ro, r0, r1 in zip(*its):

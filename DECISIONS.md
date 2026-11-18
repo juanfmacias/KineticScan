@@ -84,3 +84,14 @@ from consensus-only data.
   - It does not fix the regional term in plain z. That stays an open background-model problem (it affects
     damage and modification calls in GC/CpG-rich DNA).
 - The unaligned (uBAM) control has not been re-run with d. Its June result used the old statistic.
+
+### 12. Strip keeps ±12 around CpGs by default (`--cg-extra 2`; accepted by Juan 2026-11-18)
+- **Change:** `strip_kinetics.py --cg-extra` defaults to 2. After the keep rule, every modelled position within
+  2 of the CG mask (±10 read context) is also kept, then gaps are closed again. A union: testing, flags and padding
+  are unchanged. The header always records `cg_extra=E`; strips made before this change have no key, meaning 0.
+  `--cg-extra 0` reproduces the old strip.
+- **Evidence (H4a-SP6, `Analysis/LongRead/KineticScan/HG02486_2023Cells_Tests.md`):** on 100k HG02486 reads with
+  the F5 law and frame matching, Jasmine j26.1.3 5mC call flips original vs regenerated fall from 0.72% (±10) to
+  0.008%, below seed vs seed (0.009%). Jasmine reads kinetics at d = 10 from a CpG but not at d = 12.
+- **Cost:** stripped BAM 0.443× the original instead of 0.427× (+3.8%); kept 33.7% instead of 31.8%.
+- **Left:** a −0.0035 pp one-way loss of called 5mC at every distance; cause untested.

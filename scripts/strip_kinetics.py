@@ -2,7 +2,7 @@
 """Strip HiFi kinetics that the read-context model explains (kineticscan.stripregen; Design_v4).
 
   strip_kinetics.py --in HIFI.bam --out STRIPPED.bam --model PREFIX [--nulllaw PREFIX.nulllaw.json]
-                    [--tau 1e-3 --pad 10 --gap 50 --min-passes 3]
+                    [--tau 1e-3 --pad 10 --gap 50 --min-passes 3 --cg-extra 2]
 
 Works on unaligned or aligned BAMs (all records, file order kept; the output is indexed if the input is
 coordinate-sorted). The model must be a read-context model (train_sitemodel.py --context read) with a null law
@@ -31,8 +31,9 @@ def main():
                     help="H4a-SP F2: store per-strand mean/SD of z over the stripped positions in Xm (9 per strand)")
     ap.add_argument("--frame-moments", action="store_true",
                     help="H4a-SP4 F4 (needs --moments): also the mean/SD of IPD and PW frames there (13 per strand)")
-    ap.add_argument("--cg-extra", type=int, default=0,
-                    help="H4a-SP6: widen the always-kept CG mask by this many positions per side (default 0)")
+    ap.add_argument("--cg-extra", type=int, default=2,
+                    help="H4a-SP6: also keep this many positions per side past the CG mask (default 2: +-12; "
+                         "DECISIONS #12). 0 gives the pre-SP6 +-10 strip")
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
     a = ap.parse_args()
@@ -59,8 +60,8 @@ def main():
         co = "\t".join(["kineticscan-strip", f"model={os.path.abspath(a.model)}",
                         f"fingerprint={model.fingerprint}", f"context={model.context}",
                         f"nulllaw={os.path.abspath(law_path)}", f"tau={a.tau}", f"pad={a.pad}", f"gap={a.gap}",
-                        f"min_passes={a.min_passes}", f"mask=cg_within_+-{model.A}", "capped=kept"]
-                       + ([f"cg_extra={a.cg_extra}"] if a.cg_extra else []))
+                        f"min_passes={a.min_passes}", f"mask=cg_within_+-{model.A}", "capped=kept",
+                        f"cg_extra={a.cg_extra}"])                   # absent in pre-SP6 strips: means 0
         hdr, removed = SR.strip_header(hdr, pg, co)
         tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
                    bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,

@@ -792,20 +792,22 @@ def test_dilate_unit():
 
 
 def test_cg_extra_widens_the_kept_set_only(setup, tmp_path):
-    """H4a-SP6: --cg-extra 2 keeps a strict superset of the default strip, stamps the header, and regeneration
-    restores every kept value exactly."""
+    """H4a-SP6: the default strip (cg_extra 2, DECISIONS #12) keeps a strict superset of --cg-extra 0, stamps the
+    header, and regeneration restores every kept value exactly."""
     model = str(setup["tmp"] / "model")
     outs = {}
-    for e in (0, 2):
+    for e in (0, 2):                                       # 2 is the default: no flag passed
         outs[e] = str(tmp_path / f"st_e{e}.bam")
         _run("strip_kinetics.py", "--in", setup["bam"], "--out", outs[e], "--model", model, "--allow-model-mismatch",
-             "--moments", "--frame-moments", *(["--cg-extra", str(e)] if e else []))
+             "--moments", "--frame-moments", *(["--cg-extra", "0"] if e == 0 else []))
     st = {e: json.load(open(outs[e] + ".strip.json"))["stats"] for e in outs}
     assert st[2]["kept"] > st[0]["kept"] and st[2]["kept_by_cg_extra"] > 0 and st[0]["kept_by_cg_extra"] == 0
     assert st[2]["flagged"] == st[0]["flagged"] and st[2]["tested"] == st[0]["tested"]
     import pysam
     with pysam.AlignmentFile(outs[2], "rb", check_sq=False) as b:
         assert SR.strip_params_from_header(b.header.to_dict())["cg_extra"] == "2"
+    with pysam.AlignmentFile(outs[0], "rb", check_sq=False) as b:
+        assert SR.strip_params_from_header(b.header.to_dict())["cg_extra"] == "0"
     for r0, r2 in zip(_recs(outs[0]), _recs(outs[2])):
         if r0.has_tag("Xm"):
             k0 = SR.decode_intervals(np.asarray(r0.get_tag("Xf")), r0.query_length)
