@@ -783,3 +783,38 @@ def test_standardized_strand_law(setup, tmp_path):
         if s_.has_tag("Xm"):
             keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
             assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
+
+
+def test_dilate_unit():
+    m = np.zeros(20, bool); m[[5, 6, 18]] = True
+    assert np.flatnonzero(SR.dilate(m, 2)).tolist() == [3, 4, 5, 6, 7, 8, 16, 17, 18, 19]
+    assert SR.dilate(m, 0) is m
+
+
+def test_cg_extra_widens_the_kept_set_only(setup, tmp_path):
+    """H4a-SP6: --cg-extra 2 keeps a strict superset of the default strip, stamps the header, and regeneration
+    restores every kept value exactly."""
+    model = str(setup["tmp"] / "model")
+    outs = {}
+    for e in (0, 2):
+        outs[e] = str(tmp_path / f"st_e{e}.bam")
+        _run("strip_kinetics.py", "--in", setup["bam"], "--out", outs[e], "--model", model, "--allow-model-mismatch",
+             "--moments", "--frame-moments", *(["--cg-extra", str(e)] if e else []))
+    st = {e: json.load(open(outs[e] + ".strip.json"))["stats"] for e in outs}
+    assert st[2]["kept"] > st[0]["kept"] and st[2]["kept_by_cg_extra"] > 0 and st[0]["kept_by_cg_extra"] == 0
+    assert st[2]["flagged"] == st[0]["flagged"] and st[2]["tested"] == st[0]["tested"]
+    import pysam
+    with pysam.AlignmentFile(outs[2], "rb", check_sq=False) as b:
+        assert SR.strip_params_from_header(b.header.to_dict())["cg_extra"] == "2"
+    for r0, r2 in zip(_recs(outs[0]), _recs(outs[2])):
+        if r0.has_tag("Xm"):
+            k0 = SR.decode_intervals(np.asarray(r0.get_tag("Xf")), r0.query_length)
+            k2 = SR.decode_intervals(np.asarray(r2.get_tag("Xf")), r2.query_length)
+            assert not (k0 & ~k2).any()
+    out = str(tmp_path / "regen_e2.bam")
+    _run("regenerate_kinetics.py", "--in", outs[2], "--out", out, "--seed", "0", "--match-strand-frames",
+         "--frame-rounds", "4")
+    for r_, s_ in zip(_recs(out), _recs(outs[2])):
+        if s_.has_tag("Xm"):
+            keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
+            assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))

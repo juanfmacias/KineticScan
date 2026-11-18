@@ -119,6 +119,18 @@ def min_p(model, law, so: Dict, t: np.ndarray) -> np.ndarray:
                               NL.p_value(law, "pw", "slow", zp, nb), NL.p_value(law, "pw", "fast", zp, nb)])
 
 
+def dilate(mask: np.ndarray, e: int) -> np.ndarray:
+    """mask widened by e positions on each side (e = 0: unchanged)."""
+    if e <= 0 or not mask.any():
+        return mask
+    L = mask.size
+    f = np.flatnonzero(mask)
+    d = np.zeros(L + 1, np.int64)
+    np.add.at(d, np.clip(f - e, 0, L), 1)
+    np.add.at(d, np.clip(f + e + 1, 0, L), -1)
+    return np.cumsum(d)[:L] > 0
+
+
 def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.ndarray, int]:
     """The keep rule (Design_v4 §4). Returns (kept mask, number of flagged tested positions). so["tested"] is set.
     A tested position is flagged if ANY of the four one-sided p-values (IPD slow and fast, PW slow and fast) is
@@ -245,7 +257,7 @@ def xm_array(rec) -> np.ndarray:
 
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
                  min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False,
-                 frame_moments: bool = False) -> Dict:
+                 frame_moments: bool = False, cg_extra: int = 0) -> Dict:
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
@@ -253,7 +265,10 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     then PW) over the positions this strip strips, NaN if fewer than MIN_MOMENT_N. Kept intervals and values are
     unchanged.
     frame_moments (H4a-SP4 F4, needs moments): four more per strand (13): mean and SD of IPD then PW frames at the same
-    positions."""
+    positions.
+    cg_extra (H4a-SP6): also keep every position within cg_extra of the CG mask (A = 10: +-10 becomes
+    +-(10 + cg_extra)), then close gaps again. A union with the default keep set: testing, flags and their padding
+    are unchanged, so the kept set is a superset. The extra positions are counted in kept_by_cg_extra."""
     if frame_moments and not moments:
         raise ValueError("frame_moments needs moments (Xm layout: 5 + 4 z moments + 4 frame moments)")
     st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
@@ -275,12 +290,18 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
                 xm += [np.nan] * (8 if frame_moments else 4)
             continue
         L = ipd.size
+        nextra = 0
         if n < min_passes:
             keep, nflag, so = np.ones(L, bool), 0, dict(off_ipd=0.0, off_pw=0.0)   # untested: keep it all
             so["tested"] = np.zeros(L, bool)
         else:
             so = strand_obs(model, codes, ipd, pw, n)
             keep, nflag = keep_mask(model, law, so, tau, pad, gap)
+            if cg_extra:
+                k1 = _close_gaps(keep | (dilate(so["cg"], cg_extra) & so["modelled"]), gap)
+                nextra = int((k1 & ~keep).sum())            # the extra positions and any gaps they close
+                keep = k1
+                st["kept_by_cg_extra"] = st.get("kept_by_cg_extra", 0) + nextra
         dt = _kin_dtype(ipd)
         rec.set_tag(ivtag, array.array("I", encode_intervals(keep).tolist()))
         rec.set_tag(itag, array.array(dt, ipd[keep].tolist()))
@@ -298,7 +319,7 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         else:
             um = ~so["modelled"]; cg = so["modelled"] & so["cg"]; cap = so["modelled"] & ~so["cg"] & so["censored"]
             st["why_unmodelled"] += int(um.sum()); st["why_cg"] += int(cg.sum()); st["why_capped"] += int(cap.sum())
-            st["kept_by_flag"] += int((keep & so["tested"]).sum())
+            st["kept_by_flag"] += int((keep & so["tested"]).sum()) - nextra
     rec.set_tag("Xm", array.array("f", xm))
     for t in KIN:
         rec.set_tag(t, None)
