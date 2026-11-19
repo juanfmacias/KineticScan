@@ -105,10 +105,11 @@ def ct_context(ctx: np.ndarray) -> np.ndarray:
     return c
 
 
-def predicted_codes(model, so: Dict, off_ipd: float, off_pw: float) -> Tuple[np.ndarray, np.ndarray]:
-    """Per position: the codec-V1 code of exp(expected + strand offset) for IPD and PW, from the C->T context; the
-    strand's median code (filled by the caller) where the position is not modelled. Everything here is computable
-    from a stripped record (sequence, model, Xm offsets), so residuals against it decode exactly."""
+def predicted_codes(model, so: Dict, off_ipd: float, off_pw: float, raw: bool = False) -> Tuple[np.ndarray, np.ndarray]:
+    """Per position: the codec-V1 code (raw=False) or the rounded frame count (raw=True, for B,S raw-frame input) of
+    exp(expected + strand offset) for IPD and PW, from the C->T context; -1 where the position is not modelled (the
+    caller fills the strand's median). Everything here is computable from a stripped record (sequence, model, Xm
+    offsets), so residuals against it decode exactly."""
     L = so["modelled"].size
     pi = np.full(L, -1, np.int64); pp = np.full(L, -1, np.int64)
     m = so["modelled"]
@@ -117,19 +118,23 @@ def predicted_codes(model, so: Dict, off_ipd: float, off_pw: float) -> Tuple[np.
         mi = model.expected(c, n, "ipd")[0]; mp = model.expected(c, n, "pw")[0]
         ok_i, ok_p = np.isfinite(mi), np.isfinite(mp)
         idx = np.flatnonzero(m)
-        pi[idx[ok_i]] = codec.encode(np.expm1(mi[ok_i] + off_ipd))
-        pp[idx[ok_p]] = codec.encode(np.expm1(mp[ok_p] + off_pw))
+        enc = (lambda x: np.clip(np.rint(x), 0, 65535).astype(np.int64)) if raw else codec.encode
+        pi[idx[ok_i]] = enc(np.expm1(mi[ok_i] + off_ipd))
+        pp[idx[ok_p]] = enc(np.expm1(mp[ok_p] + off_pw))
     return pi, pp
 
 
 def residuals(codes: np.ndarray, pred: np.ndarray, fallback: int) -> np.ndarray:
+    """(code - prediction) mod 2^bits, in the input's own width (uint8 codec V1, uint16 raw frames)."""
     p = np.where(pred < 0, fallback, pred)
-    return ((codes.astype(np.int64) - p) % 256).astype(np.uint8)
+    mod = 1 << (8 * codes.dtype.itemsize)
+    return ((codes.astype(np.int64) - p) % mod).astype(codes.dtype)
 
 
 def unresidual(r: np.ndarray, pred: np.ndarray, fallback: int) -> np.ndarray:
     p = np.where(pred < 0, fallback, pred)
-    return ((r.astype(np.int64) + p) % 256).astype(np.uint8)
+    mod = 1 << (8 * r.dtype.itemsize)
+    return ((r.astype(np.int64) + p) % mod).astype(r.dtype)
 
 
 # --- two-state CpG-window model (M3) -----------------------------------------------------------------------------

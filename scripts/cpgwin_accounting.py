@@ -8,8 +8,8 @@
 Per chunk of primary records: recompute the strip's keep rule from the original values, give every kept
 strand-position one reason (cpgwin.REASONS), and measure the kept IPD and PW codes per reason as raw codes and as
 residuals against the model's predicted code (lossless; every residual is decoded back and checked). CG and margin
-positions are also split by CpG window class (isolated / dense) and every reason by pass bin. Codec-V1 (B,C) input
-only. MM/ML are not read.
+positions are also split by CpG window class (isolated / dense) and every reason by pass bin. Codec-V1 (B,C) and
+raw-frame (B,S) input; raw frames are measured as 16-bit little-endian values and residuals. MM/ML are not read.
 """
 import argparse, json, os, sys
 import numpy as np
@@ -54,16 +54,17 @@ def run(a):
             for _name, ipd, pw, n, codes in SR._strands(rec):
                 if ipd is None:
                     continue
-                if ipd.dtype.itemsize != 1:
+                raw = ipd.dtype.itemsize != 1
+                if raw:                          # B,S raw frames: values and residuals are 16-bit
+                    ipd, pw = ipd.astype(np.uint16), pw.astype(np.uint16)
                     tot["raw_frames_strands"] += 1
-                    continue
                 L = ipd.size
                 if n < min_passes:
                     continue                     # kept whole by strip; none here (model min_passes 1)
                 so = SR.strand_obs(model, codes, ipd, pw, n)
                 keep, reason = C.keep_reasons(model, law, so, a.tau, a.pad, a.gap, a.cg_extra)
                 off_i, off_p = float(np.float32(so["off_ipd"])), float(np.float32(so["off_pw"]))
-                pi, pp = C.predicted_codes(model, so, off_i, off_p)
+                pi, pp = C.predicted_codes(model, so, off_i, off_p, raw)
                 fb_i = int(np.median(pi[pi >= 0])) if (pi >= 0).any() else 0
                 fb_p = int(np.median(pp[pp >= 0])) if (pp >= 0).any() else 0
                 ri, rp = C.residuals(ipd, pi, fb_i), C.residuals(pw, pp, fb_p)

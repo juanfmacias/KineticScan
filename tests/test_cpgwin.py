@@ -104,3 +104,11 @@ def test_em_on_one_state_data_is_not_confident():
     core = [k - C.K_LO for k in (0, 1, 2)]
     gap = prm["delta"][1][core, :, 0].mean() - prm["delta"][0][core, :, 0].mean()
     assert gap < 0.6 or ((post > 0.1) & (post < 0.9)).mean() > 0.3
+
+
+def test_residuals_are_lossless_on_raw_frames():
+    rng = np.random.default_rng(4)
+    frames = rng.integers(0, 65536, 5000).astype(np.uint16)
+    pred = rng.integers(-1, 65536, 5000)
+    r = C.residuals(frames, pred, 900)
+    assert r.dtype == np.uint16 and (C.unresidual(r, pred, 900) == frames).all()
