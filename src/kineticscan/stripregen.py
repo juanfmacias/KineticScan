@@ -9,7 +9,8 @@ removed, and can be regenerated later as draws from the model. Decisions (Juan, 
   - Q4: supplementary/secondary records' kinetics are dropped WHEN their primary is in the same input with identical
     arrays (checked at strip time through the SA tag); otherwise (a slice or a filtered BAM without the primary)
     the record is stripped like a primary, so nothing is lost. Found on the first real-data slice, 2026-11-13.
-  - Q5: ±10 CG mask (the model's own cg_mask).
+  - Q5: ±10 CG mask (the model's own cg_mask); strip_record(cg_extra=) widens the kept margin, and the CLI
+    default is 2, i.e. ±12 (DECISIONS #12, 2026-11-18). Overview of the whole track: KineticScan/COMPRESSION.md.
   - Capped values (code 255, IPD or PW) are always kept.
 
 Per-strand layout, orientation-free. For a record, N = native read sequence (SEQ, reverse-complemented if the
@@ -24,8 +25,9 @@ Tags on a stripped record:
   Xp / Xq  B,C or B,S  kept PW values
   Xm       B,f  per strand (forward then reverse): present (0 empty, 1 codec V1, 2 raw frames), IPD offset,
                 PW offset, theta, flagged count; with strip moments (H4a-SP F2) four more per strand: mean and SD
-                of z_ipd, mean and SD of z_pw over the stripped positions (NaN if fewer than 20). Read with
-                xm_array(): 10 or 18 values.
+                of z_ipd, mean and SD of z_pw over the stripped positions (NaN if fewer than 20); with frame
+                moments (H4a-SP4 F4) four more: mean and SD of IPD then PW frames there. Read with xm_array():
+                10, 18 or 26 values. strip_kinetics.py writes 26 by default (DECISIONS #13).
   Xs       Z    "supplementary" or "secondary": kinetics dropped; regenerate from the primary (SA tag)
   Xg       Z    regenerated records only: "regenerated:<seed>"
 """

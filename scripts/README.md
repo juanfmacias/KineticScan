@@ -25,14 +25,36 @@ For the aligned track, the order of use and the exact commands are in `../ALIGNE
 | `cpg_control_aligned.py` | `cpg_control_aligned.array.sbatch` | CpG positive control (SPEC §11.3; local contrast, DECISIONS #11) | `.json`, `.local.json`, figure TSVs |
 | `cg_mask_fraction.py` | none (`--wrap`) | share of a reference the CG mask excludes, with a width sweep | `.tsv`, `.json` |
 
-## Kinetics compression: strip / regenerate (longread-engineer, Nov 2026; Analysis/.../Design_v4_StripRegenerate.md)
+## Kinetics compression: strip / regenerate (longread-engineer, Nov 2026; overview `../COMPRESSION.md`)
+Pipeline. Defaults as of 2026-11-18: keep ±12 around CpGs, strip moments on, F5 regeneration with frame matching
+(DECISIONS #12, #13).
 | script | wrapper | does | output |
 |---|---|---|---|
 | `train_sitemodel.py --context read` | `train_sitemodel.sbatch` | the read-context model compression uses | `<model>.npz/.json` |
-| `fit_nulllaw.py` | `fit_nulllaw.array.sbatch` | two-sided IPD/PW null law (and the joint draw table), held-out check | `<model>.nulllaw.json`, check `.json`/TSVs |
-| `strip_kinetics.py` | none yet | removes fi/ri/fp/rp, keeps unexplained / CG / capped intervals in Xf/Xr/Xi/Xj/Xp/Xq | `STRIPPED.bam`, `.strip.json` |
-| `regenerate_kinetics.py` | none yet | restores full arrays: kept values exact, the rest drawn from the model | `REGEN.bam`, `.regen.json` |
+| `fit_nulllaw.py` | `fit_nulllaw.array.sbatch` (reference regions), `fit_nulllaw_reads.array.sbatch` (whole unaligned reads) | two-sided IPD/PW null law; `reads --population stripped [--standardize-strands]` fits the regeneration law (F1 / F5); `aggregate` merges tiles | `<model>.nulllaw_wr.json` (strip law), `….stripped_u.json` (F5) |
+| `strip_kinetics.py` | `strip_size_unaligned.sbatch`, `roundtrip_t1t4.sbatch`, `h4a_sp_strip.sbatch` (pins `--cg-extra 0`) | removes fi/ri/fp/rp; keeps unexplained / CG ±12 / capped intervals in Xf/Xr/Xi/Xj/Xp/Xq, per-strand moments in Xm | `STRIPPED.bam`, `.strip.json` |
+| `regenerate_kinetics.py` | `h4a_sp_regen.sbatch`, `h4a_ar_regen.sbatch` | restores full arrays: kept values exact, the rest drawn (default `--regen-law auto`: F5 + frames ×4; `strip`: the old draws) | `REGEN.bam`, `.regen.json` |
 | `check_supplementary_kinetics.py` | none (`--wrap`) | are supplementary records' kinetics copies of the primary's? | `.json`; exit 1 if not |
+| `fit_arlatent.py` | none (`--wrap`) | correlated-draw latent from an ACF (H4a-AR; not in the default recipe) | `ARLATENT.json` |
+| `transfer_check.py` | none (`--wrap`) | does a read-context model and law describe another library? (H1) | `.json`, TSVs |
+| `slice_bam.py` | none | cut a coordinate slice (supplementary included) for round-trip tests | `.bam` + index |
+| `align_pbmm2_ref.sbatch` | itself | pbmm2 to any reference, keeping kinetics | sorted `.bam` |
+
+Validation and diagnostics (behind `Analysis/.../HG02486_2023Cells_Tests.md` and the RoundTrip entries):
+| script | wrapper | does |
+|---|---|---|
+| `jasmine_roundtrip.sbatch` | itself | Jasmine on the original (twice) and regenerated copies, one node class |
+| `compare_mmml.py` | `h4a_ar_compare.sbatch` | per read and CpG MM/ML comparison of two call BAMs (flip rate, ΔML) |
+| `mmml_by_strip_distance.py` | `h4a_ar_compare.sbatch` | flips by distance to the nearest regenerated base, and by read regenerated fraction |
+| `mmml_direction.py` | `h4a_direction.sbatch` | up vs down flips and the shift in called fraction, read-clustered SE |
+| `compare_strips.py` | `h4a_sp_strip.sbatch` | two strips identical except the Xm moments |
+| `compare_law_shapes.py` | none (`srun`) | standardized shape (kurtosis, tail quantiles) of regeneration laws |
+| `regen_spread_diag.py` | `regen_spread_diag.sbatch` | per-strand z / frame spread, original vs regenerated |
+| `kinetics_acf.py` | `kinetics_acf.array.sbatch` | along-read autocorrelation of residuals |
+| `read_kinetics_summary.py` | none (`--wrap`) | per-read kinetics summaries, original vs regenerated |
+| `roundtrip_compare.py` | `roundtrip_t1t4.sbatch` | T1 fidelity of a round trip (Design_v4 §6) |
+| `h3_pick_windows.sbatch`, `h3_ont_pileup.array.sbatch`, `h3_ont_gate.py` | themselves | H3: CpG gate against ONT truth |
+| `h4a_sp_aggregate.sbatch` | itself | aggregate stripped-population law tiles |
 
 ## Aligned track: diagnostic (behind ELN entries)
 | script | ELN entry |

@@ -10,8 +10,14 @@ damage and non-CpG chemical modifications**, per base, per molecule, from
 (masked from output, used to measure the detection floor). Full goal & scope:
 `SPEC.md` §1.
 
-## Two tracks (updated 2026-11-12, longread-engineer)
-- **Aligned track (current work):** an aligned HiFi BAM goes in; per-base calls against the kinetics expected
+## Three tracks (updated 2026-11-19, longread-engineer)
+- **Compression track (current work, 2026-11-13 on):** strip the kinetics the read's own sequence explains, and
+  regenerate them on demand so that downstream tools give the same answers. Everything about it is in
+  **`COMPRESSION.md`**: what it claims, the stored format, the default recipe (DECISIONS #12, #13), the Jasmine
+  validation arm by arm, commands and code map.
+  - Modules: `stripregen`, `nulllaw`, `arlatent`, plus `sitemodel` with `--context read`.
+  - Tests: `test_stripregen`, `test_nulllaw`, `test_read_context`, `test_min_passes_1`, `test_mmml_direction`.
+- **Aligned track (built 2026-11-11 to 13; the compression track reuses its site model):** an aligned HiFi BAM goes in; per-base calls against the kinetics expected
   for each base's sequence context come out. Juan's goal, 2026-11-11. Everything about it is in
   **`ALIGNED.md`**: what it does, validation status, exact commands, outputs and code map. Its design and
   results are in the ELN, `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/` (index:
@@ -22,7 +28,8 @@ damage and non-CpG chemical modifications**, per base, per molecule, from
 - **Unaligned track (inherited, below):** the original design from unaligned reads, the `kineticscan` CLI. It is
   not used by the aligned track. `scripts/README.md` says which scripts belong to which track.
 
-The whole suite is 104 tests at commit 1420def (audit fixes A1–A19). Run it on a compute node, not the login node:
+The whole suite is 167 tests at commit 9553d44 (104 at 1420def, the audit fixes A1–A19). Run it on a compute node,
+not the login node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
 
 ## Current state of the unaligned track (as inherited; not updated since June 2026)

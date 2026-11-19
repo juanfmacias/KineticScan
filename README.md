@@ -1,5 +1,13 @@
 # KineticScan
 
+> **Where to start (2026-11-19).** This README describes the original *unaligned* CLI, as inherited (June 2026).
+> KineticScan now has three tracks; `AGENTS.md` lists them.
+> - **`COMPRESSION.md`**: strip and regenerate kinetics. This is the current work.
+> - **`ALIGNED.md`**: per-base calls on aligned BAMs.
+> - **This file**: the inherited unaligned CLI.
+>
+> `DECISIONS.md` holds the load-bearing choices.
+
 Detect **abnormal kinetics per base** in PacBio HiFi *unaligned* reads — signs
 of DNA damage and base modifications — by building an empirical model of the
 *expected* (unmodified) kinetics from the reads themselves and flagging

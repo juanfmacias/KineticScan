@@ -175,7 +175,8 @@ context's own pausing, given this strand's pause propensity.
   - `molpause.py`: per-strand pause correction
 - **Scripts:** `scripts/README.md` classifies every script as pipeline, diagnostic or inherited (unaligned path).
 - **Tests:** `tests/` (`synth_aligned.py` is the synthetic aligned-BAM generator), run on a compute node:
-  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 104 tests pass at commit 1420def.
+  `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`. 104 tests passed at commit 1420def; the whole
+  suite, with the compression track (`COMPRESSION.md`), is 167 at 9553d44.
 
 **The side files on disk predate fingerprints (4f94b06)** and are refused until refit or stamped:
 `HG01081_s4.sitemodel.v2.molpause.json` and `HG01081_s4.sitemodel.v2.segnull.*`.

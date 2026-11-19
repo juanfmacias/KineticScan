@@ -1,0 +1,227 @@
+# KineticScan compression track: strip and regenerate HiFi kinetics
+
+Status as of 2026-11-19 (code at commit 9553d44), longread-engineer. This is the entry point for the
+compression track. The aligned scoring track is `ALIGNED.md`; the inherited unaligned CLI is `README.md`.
+
+**Purpose (Juan, 2026-11-13).** Kinetics are 87.9% of a HiFi BAM's bytes (Design_v4 §2). Keep the real kinetics
+only where the read's own sequence does not explain them, and drop the rest. When kinetics are needed, regenerate
+the dropped values as draws from a model, so that downstream tools (Jasmine 5mC calling first) give the same
+answers as on the original file.
+
+**Where the details are:**
+- Spec and its decisions: `Analysis/LongRead/KineticScan/Design_v4_StripRegenerate.md`.
+- First real-data round trip: `RoundTrip_T1_T4_HG01081_s4_chr20.md`, `RoundTrip_v2_OnePass_HG01081_s4.md`.
+- The null laws: `NullLaw_v2ref_HG01081_s4.md`, `NullLaw_v3_WholeReads_HG01081.md`.
+- The Jasmine round trip, arm by arm with pre-registered criteria: `HG02486_2023Cells_Tests.md` (H2, H4a, AR, SP1–SP6).
+- Load-bearing choices: `DECISIONS.md` #12 (keep ±12 around CpGs) and #13 (F5 regeneration law, frame matching).
+All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`.
+
+## 1. What it claims, and what it does not
+
+**Claims** (each measured on 100,000 HG02486 Revio reads, 4.09 Gb, unless stated):
+- **Size:** the stripped BAM is **0.443×** the original BAM (8.76 GB → 3.88 GB). For the ±10 strip, CRAM against
+  CRAM was 0.42× (6.50 → 2.71 GB).
+- **Jasmine 5mC calls survive the round trip.** Calls on regenerated kinetics differ from calls on the original at
+  **0.008%** of 19.4 M CpG calls (ML crossing 128). Two regenerations with different seeds differ from each
+  other at 0.009%. Within this test, a regenerated file is as close to the original as two regenerations are to
+  each other.
+- **Kept values are exact.** Every kept position is restored byte for byte, as codec V1 or raw frames.
+- **Regeneration is deterministic** in (model fingerprint, read name, strand, seed).
+- **No reference is needed.** Context comes from the read's own sequence, so it works on unaligned and aligned
+  BAMs alike.
+
+**Does not claim:**
+- **Lossless kinetics.** Regenerated positions are model draws, not the original values.
+- **Exact agreement for every downstream tool.** Only Jasmine 26.1.3 5mC has been tested. KineticScan's own
+  statistics were last checked on the v1 recipe (T1, HG01081 chr20), where context means, variances and the joint
+  pause tail were reproduced, but local autocorrelation and deep tails were not.
+- **A chemistry-matched Jasmine test.** Jasmine 26.1.3's model is P2-C3 and these data are P1-C1. The test is
+  relative (original vs regenerated against seed vs seed), which Juan judged acceptable. A chemistry-matched
+  caller and the ONT-agreement criterion (H4b) have not been run.
+- **Other libraries, cells or chemistries.** The model and laws were fitted on HG01081 (Revio cell
+  m84046_230707_205716_s4) and tested on HG02486 (same instrument run and chemistry). Nothing else has been tested.
+- **Whole cells.** The largest test is 100,000 reads.
+- **Perfect agreement.** A one-way loss remains: regenerated reads have 0.0035 percentage points fewer CpGs
+  called methylated (about 690 net calls of 19.4 M), at every distance from regenerated bases. Its cause is
+  untested.
+
+## 2. How it works
+
+```
+HiFi BAM (fi/ri/fp/rp, fn/rn; unaligned or aligned)
+   │  per strand: expected kinetics for each base from its read context (±10), z-scores, p-values
+   ▼
+strip_kinetics.py ── keep rule ──► STRIPPED.bam  (fi/ri/fp/rp removed; kept values in X* tags; per-strand moments)
+   │                                   │
+   │                                   ▼
+   │                        regenerate_kinetics.py (seed) ──► REGEN.bam (full fi/ri/fp/rp again; Xg tag)
+   ▼
+STRIPPED.bam.strip.json            REGEN.bam.regen.json       (counts, sizes, provenance, job id)
+```
+
+### 2.1 The model and the laws (fitted once, reused)
+- **Read-context site model** `HG01081_s4.sitemodel.v2read1p` (fingerprint f98079bead127a5b). This is
+  `train_sitemodel.py --context read`, trained down to 1-pass strands. It gives each base's expected log IPD and
+  log PW from its read context.
+- **Strip (null) law** `….nulllaw_wr.json`. This is the two-sided IPD/PW null fitted on whole unaligned reads.
+  The keep rule uses it to turn z into p-values. Its held-out calibration is 0.99–1.00 on all four sides
+  (NullLaw_v3).
+- **Regeneration law (F5)** `….nulllaw_wr.stripped_u.json`. This is the distribution of the kinetics the strip
+  removes, as each strand's z standardized by its own mean and SD, per pass bin. It is fitted with
+  `fit_nulllaw.py reads --population stripped --standardize-strands` on HG01081 records 300,001–600,000.
+- All three live in `/scratch/twlab/Juan/LongRead_Data/HG01081/sitemodel/`. Regeneration finds the F5 law by name:
+  `LAW.json` → `LAW.stripped_u.json`.
+
+### 2.2 Strip: what is kept (`stripregen.keep_mask`, plus `cg_extra`)
+Each position on each strand is kept or stripped:
+1. **Always kept:**
+   - positions the model cannot test: the context runs off the read or contains a non-ACGT base;
+   - the CG mask: any position whose ±10 read context contains a CpG;
+   - codec-capped values (code 255).
+2. **CpG margin (DECISIONS #12):** also every position within 2 more bases of the CG mask, so each isolated CpG
+   has real kinetics ±12 around it. This is a union, so it changes nothing else.
+3. **Flagged:** a tested position with any one-sided p (IPD slow or fast, PW slow or fast) below τ = 1e-3 is kept,
+   padded by ±10 bases.
+4. **Gap closing:** stripped runs shorter than 50 bases between kept intervals are kept too.
+5. Everything else is stripped.
+
+On the 100k test, 33.7% of bases are kept:
+- CG mask 16.2%;
+- flags and padding 15.5%;
+- the ±12 margin 1.9%;
+- unmodelled and capped 0.1%.
+
+The flag rate is 0.44% of tested positions.
+
+Supplementary and secondary records drop their kinetics when the primary is in the same file with identical arrays
+(tag `Xs`); they get the primary's regenerated arrays back.
+
+### 2.3 How it is stored (per record, custom sparse tags)
+| tag | type | content |
+|---|---|---|
+| `Xf` / `Xr` | B,I | kept intervals of the forward / reverse arrays: skip,length pairs, MM style |
+| `Xi` / `Xj` | B,C or B,S | kept IPD values, forward / reverse, in the original encoding |
+| `Xp` / `Xq` | B,C or B,S | kept PW values |
+| `Xm` | B,f | per strand, 13 floats (26 per read), detailed below |
+| `Xs` | Z | supplementary or secondary: kinetics dropped, regenerate from the primary |
+| `Xg` | Z | regenerated records only: `regenerated:<seed>` |
+
+The 13 `Xm` floats per strand are:
+- encoding (0 empty, 1 codec V1, 2 raw), IPD offset, PW offset, pause propensity θ, and flagged count;
+- mean and SD of z for IPD and for PW over the stripped positions;
+- mean and SD of the IPD and PW frames over the same positions.
+
+The last eight are the per-strand moments regeneration matches. `--no-moments` gives 5 per strand.
+
+The header removes the Ipd/PulseWidth keys from @RG DS, so the file declares itself kinetics-free. It also adds a
+@PG line, and a @CO line recording the model, fingerprint, laws, τ, pad, gap, min passes, mask, `cg_extra` and
+`moments`. Regeneration reads its parameters from that @CO line.
+
+### 2.4 Regenerate (default recipe, DECISIONS #13)
+For each strand:
+1. **Draw.** At every stripped position, draw a standardized value from the F5 law for that strand's pass bin.
+   Draws the strip's keep rule would have flagged are redrawn, so regenerated values look like the values that
+   were stripped.
+2. **Map to frames.** Map the draws onto the strand's expected kinetics with a per-strand scale and shift, solved
+   so that the regenerated IPD and PW frames have the mean and SD stored in `Xm` (`--match-strand-frames`).
+3. **Correct.** Up to 4 rounds re-solve against the moments actually achieved after redraws and codec rounding
+   (`--frame-rounds 4`).
+4. **Encode and merge.** Encode the values (codec V1 or raw), and write the kept values back at their original
+   indices.
+
+Options:
+- `--regen-law strip` gives the pre-F5 behaviour: independent draws from the strip's own law.
+- `--latent` gives correlated draws along the strand (H4a-AR; did not help).
+
+## 3. How we know: the Jasmine round trip (H4a)
+**Setup:**
+- **Data:** the first 100,000 records of HG02486 s2 (`m84046_230707_195504_s2`, Revio).
+- **Chemistry:** binding kit 102-739-100, sequencing kit 102-118-800, basecaller 5.0.
+- **Pipeline versions:** ccs 7.0.0, primrose 1.4.0.
+- **Calls:** Jasmine 26.1.3, pinned to node class cpu_E52650 because ML differs by ±1 across node classes.
+- **Comparison:** per read and per CpG, at the ML 128 flip threshold. All 19,381,832 CpG positions are called in
+  every file.
+- **Pass criterion:** original vs regenerated must be no larger than seed vs seed.
+
+| arm | what changed | orig vs regen flips | seed vs seed | excess |
+|---|---|---|---|---|
+| H4a (v2 law) | first run | 1.68% | 0.94% | +0.74 pp |
+| v3 law | strip law calibrated on whole reads | 1.25% | 0.85% | +0.40 pp |
+| AR cond | correlated draws along the read | 1.22% | 0.90% | +0.32 pp |
+| SP1 | regeneration law fitted on stripped positions (F1) | 1.19% | 0.83% | +0.36 pp |
+| SP2 | + match each strand's z mean/SD (F2) | 0.945% | 0.772% | +0.17 pp |
+| SP3 | + speed-dependent noise (F3) | 0.948% | 0.775% | +0.17 pp |
+| SP4 | match each strand's frame mean/SD instead (F4) | 0.718% | 0.690% | +0.03 pp |
+| SP4b | + 4 correction rounds (F4b) | 0.717% | 0.699% | +0.018 pp |
+| SP5 | per-strand standardized law (F5) | 0.719% | 0.709% | +0.010 pp |
+| **SP6 (default)** | **+ keep ±12 around CpGs** | **0.008%** | **0.009%** | **−0.001 pp** |
+
+**What SP6 showed.**
+- At ±10, an isolated CpG's nearest regenerated base was 10 bases away, inside what Jasmine reads. At ±12 it is
+  not.
+- Almost all the remaining disagreement, and almost all the seed-to-seed "noise", came from those edge bases. The
+  flip rate for isolated CpGs fell from 1.33% to 0.009%.
+- The stripped file grew 3.8% for it (0.427× → 0.443× the original BAM).
+
+**Other checks per arm** (reported, not criteria):
+- per-strand z and frame spread against the original (`regen_spread_diag.py`);
+- along-read autocorrelation (`kinetics_acf.py`);
+- frame-solve fallbacks: 22 of 195,124 strands in SP6;
+- flip direction and distance from the nearest regenerated base (`mmml_direction.py`, `mmml_by_strip_distance.py`).
+
+## 4. Commands
+Run from `KineticScan/` with `.venv/bin/python`. Heavy steps go through sbatch, never the login node.
+```bash
+# once per model: the strip law (whole reads; 10 tiles), then the F5 regeneration law beside it
+sbatch --array=1-10 scripts/fit_nulllaw_reads.array.sbatch RAW.bam MODEL 300000 30000 OUT_wr
+#   then: fit_nulllaw.py aggregate --model MODEL --manifest OUT_wr/tiles.txt --out OUT_wr/chk --law-out MODEL.nulllaw_wr.json
+sbatch --array=1-10 scripts/fit_nulllaw_reads.array.sbatch RAW.bam MODEL 300000 30000 OUT_u \
+    --population stripped --strip-law MODEL.nulllaw_wr.json --standardize-strands
+#   then: fit_nulllaw.py aggregate ... --law-out MODEL.nulllaw_wr.stripped_u.json
+
+# strip (defaults: tau 1e-3, pad 10, gap 50, cg-extra 2, moments and frame moments on; min passes from the model)
+scripts/strip_kinetics.py --in IN.bam --out STRIPPED.bam --model MODEL --nulllaw MODEL.nulllaw_wr.json
+
+# regenerate (default: F5 law beside the strip law, frame matching, 4 rounds)
+scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0
+```
+- **Cost on the 100k test:** strip about 1 h 53 min and regenerate about 4 h 43 min per seed, each as a single-threaded job with 2 CPUs
+  and 24 GB.
+  Neither has been optimised.
+- **Wrappers:** the arm-specific wrappers (`h4a_*.sbatch`, `jasmine_roundtrip.sbatch`) are in `scripts/README.md`.
+- **Pins:** `h4a_sp_strip.sbatch` pins `--cg-extra 0`, because its reference strips are ±10. Older drivers that
+  call regenerate with no options (`roundtrip_t1t4`, `strip_size_unaligned`) need an F5 law beside their strip
+  law, or `--regen-law strip`.
+
+## 5. Provenance carried by every output
+- **`.strip.json` and `.regen.json`** record:
+  - the input's read groups (chemistry kits, basecaller version, frame rate);
+  - the @PG chain (ccs, lima, primrose versions);
+  - the model fingerprint, its training BAM and commit;
+  - the laws used;
+  - every parameter;
+  - the KineticScan commit and whether the tree was dirty;
+  - the SLURM job id and host.
+- **Jasmine outputs** sit in `jasmine_j26.1.3/` directories named by version.
+- **The SP6 files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/sp6/`.
+
+## 6. Code map
+| file | role |
+|---|---|
+| `src/kineticscan/stripregen.py` | strand observations, keep rule, interval encoding, tags, strip_record, regenerate_record, frame solve |
+| `src/kineticscan/nulllaw.py` | two-sided null law: fit, load, Sampler (incl. the standardized F5 form) |
+| `src/kineticscan/sitemodel.py` | the read-context expectation model |
+| `src/kineticscan/arlatent.py` | correlated draws (H4a-AR; optional, not default) |
+| `scripts/strip_kinetics.py`, `scripts/regenerate_kinetics.py` | the two CLIs |
+| `scripts/fit_nulllaw.py` | law fitting: `reads` tiles and `aggregate` |
+| `tests/test_stripregen.py` | strip/regenerate tests on a synthetic aligned BAM, incl. `test_default_strip_and_regeneration_use_f5` |
+
+Full suite: 167 tests (job 51375308). Run it on a compute node:
+`srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
+
+## 7. Open
+- The −0.0035 pp one-way 5mC loss (§1). It may come from Jasmine using a read-level kinetics summary; not tested.
+- H4b: a chemistry-matched caller and ONT agreement.
+- Whole-cell runs, other libraries and chemistries (the validation-data plan: HPRC2 Revio, then SMaHT tissues).
+- Speed (strip and regenerate are single-threaded Python).
+- The F5 law was fitted on the ±10 stripped population and is used unrefitted for ±12 strips (validated in SP6).
