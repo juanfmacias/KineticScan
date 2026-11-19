@@ -95,3 +95,18 @@ from consensus-only data.
   0.008%, below seed vs seed (0.009%). Jasmine reads kinetics at d = 10 from a CpG but not at d = 12.
 - **Cost:** stripped BAM 0.443× the original instead of 0.427× (+3.8%); kept 33.7% instead of 31.8%.
 - **Left:** a −0.0035 pp one-way loss of called 5mC at every distance; cause untested.
+
+### 13. Regeneration defaults to the F5 law with frame matching (accepted by Juan 2026-11-18)
+- **Change:** `regenerate_kinetics.py --regen-law` defaults to `auto`. It draws from the per-strand standardized
+  (F5) law beside the strip's law (`LAW.json` → `LAW.stripped_u.json`, from `fit_nulllaw.py --population stripped
+  --standardize-strands`), with `--match-strand-frames --frame-rounds 4`. It refuses, naming the fix, if that law
+  is missing or the strip has no frame moments. `--regen-law strip` is the old default (independent draws from
+  the strip's own law); `--regen-law FILE` is unchanged. To make the default strip regenerable,
+  `strip_kinetics.py` now stores z and frame moments by default (`--no-moments`, `--no-frame-moments` turn them
+  off), and its header records `moments=frames|z|none`.
+- **Evidence:** H4a-SP5/SP6 (`Analysis/LongRead/KineticScan/HG02486_2023Cells_Tests.md`). With #12, Jasmine
+  j26.1.3 5mC call flips original vs regenerated are 0.008%, below seed vs seed (0.009%).
+- **Caveats:** the HG01081 F5 law (`HG01081_s4.sitemodel.v2read1p.nulllaw_wr.stripped_u.json`) was fitted on the
+  ±10 stripped population; it is used for ±12 strips without a refit (SP6 validated that pairing). F5 is a shape,
+  so a pooled law cannot stand in for it; latent (AR) and `--match-strand-moments` runs need `--regen-law strip` or
+  a law file.

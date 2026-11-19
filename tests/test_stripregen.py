@@ -74,11 +74,11 @@ def setup(tmp_path_factory):
     law = NL.fit({k: v for k, v in acc.items() if k != "n_mol"}, half=None)
     NL.save(law, model, prefix + ".nulllaw.json", {})
     st = str(tmp / "stripped.bam")
-    _run("strip_kinetics.py", "--in", bam, "--out", st, "--model", prefix, "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--in", bam, "--out", st, "--model", prefix, "--allow-model-mismatch", "--no-moments")
     regen = {}
     for name, seed in (("s0", 0), ("s0b", 0), ("s1", 1)):
         regen[name] = str(tmp / f"regen_{name}.bam")
-        _run("regenerate_kinetics.py", "--in", st, "--out", regen[name], "--seed", str(seed))
+        _run("regenerate_kinetics.py", "--in", st, "--out", regen[name], "--seed", str(seed), "--regen-law", "strip")
     return dict(tmp=tmp, bam=bam, bam0=bam0, fa=fa, model=model, law=law, stripped=st, regen=regen, truth=truth)
 
 
@@ -293,7 +293,7 @@ def test_orphan_supplementary_is_stripped_as_its_own_record(setup, tmp_path):
          "--allow-model-mismatch")
     js = json.load(open(st + ".strip.json"))["stats"]
     assert js["supplementary_kept_own"] == 1 and js["supplementary_dropped"] == 0
-    _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0")
+    _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0", "--regen-law", "strip")
     s_rec = [r for r in _recs(st) if r.is_supplementary][0]
     g_rec = [r for r in _recs(rg) if r.is_supplementary][0]
     assert not s_rec.has_tag("Xs") and s_rec.has_tag("Xm")
@@ -333,7 +333,7 @@ def test_unaligned_bam_round_trip(setup, tmp_path):
             o.write(u)
     st, rg = str(tmp_path / "u.stripped.bam"), str(tmp_path / "u.regen.bam")
     _run("strip_kinetics.py", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"), "--allow-model-mismatch")
-    _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0")
+    _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0", "--regen-law", "strip")
     _run("transfer_check.py", "--bam", path, "--model", str(setup["tmp"] / "model"), "--out", str(tmp_path / "utc"),
          "--allow-model-mismatch")
     with pysam.AlignmentFile(path, check_sq=False) as a, pysam.AlignmentFile(st, check_sq=False) as s, \
@@ -434,7 +434,7 @@ def test_latent_regeneration_keeps_kept_values_and_is_deterministic(setup):
         for tag in ("a", "b"):
             out[tag] = str(tmp / f"regen_lat_{mode}_{tag}.bam")
             _run("regenerate_kinetics.py", "--in", setup["stripped"], "--out", out[tag], "--seed", "0",
-                 "--latent", lat, "--latent-mode", mode)
+                 "--latent", lat, "--latent-mode", mode, "--regen-law", "strip")
         ra, rb = _recs(out["a"]), _recs(out["b"])
         assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
         for r in ra:
@@ -462,7 +462,7 @@ def test_strip_moments_leave_the_strip_unchanged_and_match_z(setup, tmp_path):
     changes nothing else in the strip."""
     st = str(tmp_path / "stripped_m.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
-         "--allow-model-mismatch", "--moments")
+         "--allow-model-mismatch", "--moments", "--no-frame-moments")
     orig = _recs(setup["bam"])
     n_checked = 0
     for o, a, b in zip(orig, _recs(setup["stripped"]), _recs(st)):
@@ -495,7 +495,8 @@ def test_regeneration_matches_strand_moments(setup, tmp_path):
     outs = []
     for tag in ("a", "b"):
         outs.append(str(tmp_path / f"regen_m_{tag}.bam"))
-        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--match-strand-moments")
+        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--match-strand-moments",
+             "--regen-law", "strip")
     ra, rb = _recs(outs[0]), _recs(outs[1])
     assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
     dm, ds, n = [], [], 0
@@ -516,7 +517,8 @@ def test_regeneration_matches_strand_moments(setup, tmp_path):
     assert abs(np.median(dm)) < 0.03 and np.quantile(np.abs(dm), 0.9) < 0.08, np.quantile(np.abs(dm), [0.5, 0.9])
     assert abs(np.median(ds)) < 0.03 and np.quantile(np.abs(ds), 0.9) < 0.08, np.quantile(np.abs(ds), [0.5, 0.9])
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in",
-                        setup["stripped"], "--out", str(tmp_path / "x.bam"), "--match-strand-moments"],
+                        setup["stripped"], "--out", str(tmp_path / "x.bam"), "--match-strand-moments",
+                        "--regen-law", "strip"],
                        capture_output=True, text=True)
     assert r.returncode != 0 and "moments" in r.stderr
 
@@ -658,7 +660,7 @@ def test_frame_moments_strip_and_regeneration(setup, tmp_path):
     if f2 is None:
         f2 = str(tmp_path / "stripped_m.bam")
         _run("strip_kinetics.py", "--in", setup["bam"], "--out", f2, "--model", model, "--allow-model-mismatch",
-             "--moments")
+             "--moments", "--no-frame-moments")
     st = str(tmp_path / "stripped_f.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
          "--moments", "--frame-moments")
@@ -687,7 +689,8 @@ def test_frame_moments_strip_and_regeneration(setup, tmp_path):
     outs = []
     for tag in ("a", "b"):
         outs.append(str(tmp_path / f"regen_f_{tag}.bam"))
-        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--match-strand-frames")
+        _run("regenerate_kinetics.py", "--in", st, "--out", outs[-1], "--seed", "0", "--match-strand-frames",
+             "--regen-law", "strip")
     ra, rb = _recs(outs[0]), _recs(outs[1])
     assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) for x, y in zip(ra, rb))
     js = json.load(open(outs[0] + ".regen.json"))
@@ -707,7 +710,7 @@ def test_frame_moments_strip_and_regeneration(setup, tmp_path):
     assert len(dm) > 50
     for d in (dm, ds):
         assert abs(np.median(d)) < 0.03 and np.quantile(np.abs(d), 0.9) < 0.08, np.quantile(np.abs(d), [0.5, 0.9])
-    for args, word in ((["--in", f2, "--match-strand-frames"], "frame"),
+    for args, word in ((["--in", f2, "--match-strand-frames", "--regen-law", "strip"], "frame"),
                        (["--in", st, "--match-strand-frames", "--match-strand-moments"], "exclusive")):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), *args,
                             "--out", str(tmp_path / "x.bam")], capture_output=True, text=True)
@@ -724,7 +727,7 @@ def test_frame_rounds_correct_the_stored_moments(setup, tmp_path):
     for name, extra in (("f4", []), ("r1", ["--frame-rounds", "1"]), ("r4", ["--frame-rounds", "4"])):
         outs[name] = str(tmp_path / f"regen_{name}.bam")
         _run("regenerate_kinetics.py", "--in", st, "--out", outs[name], "--seed", "0", "--match-strand-frames",
-             *extra)
+             "--regen-law", "strip", *extra)
     assert all(list(x.get_tag("fi")) == list(y.get_tag("fi")) and list(x.get_tag("fp")) == list(y.get_tag("fp"))
                for x, y in zip(_recs(outs["f4"]), _recs(outs["r1"])))
     tot = json.load(open(outs["r4"] + ".regen.json"))["stats"]
@@ -815,8 +818,47 @@ def test_cg_extra_widens_the_kept_set_only(setup, tmp_path):
             assert not (k0 & ~k2).any()
     out = str(tmp_path / "regen_e2.bam")
     _run("regenerate_kinetics.py", "--in", outs[2], "--out", out, "--seed", "0", "--match-strand-frames",
-         "--frame-rounds", "4")
+         "--frame-rounds", "4", "--regen-law", "strip")
     for r_, s_ in zip(_recs(out), _recs(outs[2])):
         if s_.has_tag("Xm"):
             keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
             assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
+
+
+def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
+    """DECISIONS #13: with no options, strip stores frame moments (header moments=frames) and regenerate draws from
+    the F5 law beside the strip's law (LAW.stripped_u.json) with --match-strand-frames --frame-rounds 4; without that
+    law, or on a strip without frame moments, it refuses and names --regen-law strip."""
+    import shutil
+    model = str(setup["tmp"] / "model")
+    law = str(tmp_path / "law.json"); shutil.copy(model + ".nulllaw.json", law)
+    st = str(tmp_path / "stripped_d.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--nulllaw", law,
+         "--allow-model-mismatch")
+    with pysam.AlignmentFile(st, "rb", check_sq=False) as b:
+        sp = SR.strip_params_from_header(b.header.to_dict())
+    assert sp["moments"] == "frames" and sp["cg_extra"] == "2"
+    regen = [sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py")]
+    r = subprocess.run(regen + ["--in", st, "--out", str(tmp_path / "x.bam")], capture_output=True, text=True)
+    assert r.returncode != 0 and "stripped_u.json" in r.stderr and "--regen-law strip" in r.stderr
+    tile = str(tmp_path / "u.npz")
+    _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model, "--out", tile, "--max-records",
+         "100000", "--allow-model-mismatch", "--population", "stripped", "--strip-law", law, "--standardize-strands")
+    open(tmp_path / "u.txt", "w").write(tile + "\n")
+    _run("fit_nulllaw.py", "aggregate", "--model", model, "--manifest", str(tmp_path / "u.txt"),
+         "--out", str(tmp_path / "u.chk"), "--law-out", str(tmp_path / "law.stripped_u.json"))
+    out = str(tmp_path / "regen_d.bam")
+    _run("regenerate_kinetics.py", "--in", st, "--out", out, "--seed", "0")
+    js = json.load(open(out + ".regen.json"))
+    p = js["provenance"]["params"]
+    assert p["regen_law_path"].endswith("law.stripped_u.json") and p["match_strand_frames"] and p["frame_rounds"] == 4
+    assert js["stats"]["frame_strands"] > 0 and "frame_rounds_used" in js["stats"]
+    for r_, s_ in zip(_recs(out), _recs(st)):
+        if s_.has_tag("Xm"):
+            keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
+            assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
+    st0 = str(tmp_path / "stripped_n.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st0, "--model", model, "--nulllaw", law,
+         "--allow-model-mismatch", "--no-moments")
+    r = subprocess.run(regen + ["--in", st0, "--out", str(tmp_path / "y.bam")], capture_output=True, text=True)
+    assert r.returncode != 0 and "moments=none" in r.stderr and "--regen-law strip" in r.stderr

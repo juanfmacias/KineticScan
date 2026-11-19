@@ -15,8 +15,12 @@ REGEN.bam.regen.json.
 Correlated draws along each strand through a Gaussian copula: "uncond" draws the latent from its prior, "cond"
 conditions it on the kept null-looking positions. Without --latent the draws are independent, exactly as before.
 
-  [--regen-law FILE]          (H4a-SP F1) draw from this law (fit_nulllaw.py reads --population stripped) instead
-                              of the strip's; flags and redraws still use the strip's law.
+  [--regen-law auto|strip|FILE]
+                              auto (default; DECISIONS #13): the F5 law beside the strip's law (LAW.json ->
+                              LAW.stripped_u.json, fit_nulllaw.py --population stripped --standardize-strands) with
+                              --match-strand-frames --frame-rounds 4 (needs a strip with frame moments, the strip
+                              default). strip: draw from the strip's own law (the pre-F5 default). FILE: (H4a-SP F1)
+                              draw from this stripped-population law. Flags and redraws always use the strip's law.
   [--match-strand-moments]    (H4a-SP F2) map each strand's draws onto the strip's stored mean/SD of z (needs a
                               strip made with --moments).
   [--match-strand-frames]     (H4a-SP4 F4) the same per-strand map, solved so each strand's regenerated frames have
@@ -39,13 +43,23 @@ def main():
     ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
     ap.add_argument("--latent", default=None)
     ap.add_argument("--latent-mode", choices=("uncond", "cond"), default=None)
-    ap.add_argument("--regen-law", default=None)
+    ap.add_argument("--regen-law", default="auto", help="auto (F5 + frames x4, default) | strip | FILE")
     ap.add_argument("--match-strand-moments", action="store_true")
     ap.add_argument("--match-strand-frames", action="store_true")
-    ap.add_argument("--frame-rounds", type=int, default=1)
+    ap.add_argument("--frame-rounds", type=int, default=None, help="default 4 with --regen-law auto, else 1")
     a = ap.parse_args()
     if a.match_strand_moments and a.match_strand_frames:
         sys.exit("--match-strand-moments and --match-strand-frames are exclusive")
+    auto = a.regen_law == "auto"
+    if auto:
+        if a.match_strand_moments or a.latent:
+            sys.exit("--regen-law auto is F5 with --match-strand-frames; for --match-strand-moments or --latent pass "
+                     "--regen-law strip or a law file")
+        a.match_strand_frames = True
+        if a.frame_rounds is None:
+            a.frame_rounds = 4
+    if a.frame_rounds is None:
+        a.frame_rounds = 1
     if a.frame_rounds != 1 and not a.match_strand_frames:
         sys.exit("--frame-rounds needs --match-strand-frames")
     if a.frame_rounds < 1:
@@ -63,19 +77,32 @@ def main():
         model = M.ExpectedModel(a.model or sp["model"], molpause=False)
         if model.fingerprint != sp["fingerprint"]:
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
-        law = NL.load(model, a.nulllaw or sp["nulllaw"])
-        regen_law = NL.load(model, a.regen_law) if a.regen_law else law
+        law_path = a.nulllaw or sp["nulllaw"]
+        law = NL.load(model, law_path)
+        if auto:
+            if sp.get("moments", "frames") != "frames":
+                sys.exit(f"{a.inp} was stripped with moments={sp['moments']}: --regen-law auto needs frame moments; "
+                         "pass --regen-law strip for draws from the strip's law")
+            rl_path = (law_path[:-5] if law_path.endswith(".json") else law_path) + ".stripped_u.json"
+            if not os.path.exists(rl_path):
+                sys.exit(f"--regen-law auto: no F5 law at {rl_path} (fit_nulllaw.py --population stripped "
+                         "--standardize-strands); pass --regen-law FILE, or --regen-law strip for the pre-F5 draws")
+        else:
+            rl_path = None if a.regen_law == "strip" else a.regen_law
+        regen_law = NL.load(model, rl_path) if rl_path else law
+        if auto and not regen_law.get("standardized"):
+            sys.exit(f"--regen-law auto: {rl_path} is not a per-strand standardized (F5) law")
         if regen_law.get("standardized") and not (a.match_strand_moments or a.match_strand_frames):
             sys.exit("a per-strand standardized law (H4a-SP5 F5) is a shape: it needs --match-strand-moments or "
                      "--match-strand-frames")
-        if a.regen_law and regen_law.get("population") != "stripped":
-            sys.exit(f"{a.regen_law} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
-        if a.regen_law and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (
+        if rl_path and regen_law.get("population") != "stripped":
+            sys.exit(f"{rl_path} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
+        if rl_path and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (
                 float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
-            sys.exit(f"{a.regen_law} was fitted for tau/pad/gap {regen_law['tau']}/{regen_law['pad']}/"
+            sys.exit(f"{rl_path} was fitted for tau/pad/gap {regen_law['tau']}/{regen_law['pad']}/"
                      f"{regen_law['gap']}, the strip used {sp['tau']}/{sp['pad']}/{sp['gap']}")
         sampler = NL.Sampler(regen_law)
-        prov = S.provenance(a.inp, dict(vars(a), strip_params=sp, **M.model_provenance(model),
+        prov = S.provenance(a.inp, dict(vars(a), regen_law_path=rl_path, strip_params=sp, **M.model_provenance(model),
                                         latent_params=latent["params"] if latent else None,
                                         latent_fit=latent.get("provenance") if latent else None))
         sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"

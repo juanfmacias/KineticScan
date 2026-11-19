@@ -72,7 +72,7 @@ def test_strip_tests_low_pass_strands_with_a_one_pass_model(onepass, tmp_path):
     st = str(tmp_path / "s.bam"); rg = str(tmp_path / "r.bam")
     for script, args in (("strip_kinetics.py", ["--in", onepass["bam"], "--out", st, "--model", onepass["prefix"],
                                                 "--allow-model-mismatch"]),
-                         ("regenerate_kinetics.py", ["--in", st, "--out", rg, "--seed", "0"])):
+                         ("regenerate_kinetics.py", ["--in", st, "--out", rg, "--seed", "0", "--regen-law", "strip"])):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", script), *args], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr[-2000:]
     js = json.load(open(st + ".strip.json"))["stats"]

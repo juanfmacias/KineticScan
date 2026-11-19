@@ -27,16 +27,23 @@ def main():
         else:
             ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
     ap.add_argument("--allow-model-mismatch", action="store_true")
-    ap.add_argument("--moments", action="store_true",
-                    help="H4a-SP F2: store per-strand mean/SD of z over the stripped positions in Xm (9 per strand)")
-    ap.add_argument("--frame-moments", action="store_true",
-                    help="H4a-SP4 F4 (needs --moments): also the mean/SD of IPD and PW frames there (13 per strand)")
+    ap.add_argument("--moments", dest="moments", action="store_true", default=True,
+                    help="H4a-SP F2 (default on, DECISIONS #13): store per-strand mean/SD of z over the stripped "
+                         "positions in Xm (9 per strand)")
+    ap.add_argument("--no-moments", dest="moments", action="store_false",
+                    help="pre-F5 strip: no moments (Xm 5 per strand); regenerate it with --regen-law strip")
+    ap.add_argument("--frame-moments", dest="frame_moments", action="store_true", default=None,
+                    help="H4a-SP4 F4 (default: on with --moments): also the mean/SD of IPD and PW frames there "
+                         "(13 per strand)")
+    ap.add_argument("--no-frame-moments", dest="frame_moments", action="store_false")
     ap.add_argument("--cg-extra", type=int, default=2,
                     help="H4a-SP6: also keep this many positions per side past the CG mask (default 2: +-12; "
                          "DECISIONS #12). 0 gives the pre-SP6 +-10 strip")
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
     a = ap.parse_args()
+    if a.frame_moments is None:
+        a.frame_moments = a.moments
     if a.frame_moments and not a.moments:
         sys.exit("--frame-moments needs --moments")
     if a.cg_extra < 0:
@@ -61,7 +68,8 @@ def main():
                         f"fingerprint={model.fingerprint}", f"context={model.context}",
                         f"nulllaw={os.path.abspath(law_path)}", f"tau={a.tau}", f"pad={a.pad}", f"gap={a.gap}",
                         f"min_passes={a.min_passes}", f"mask=cg_within_+-{model.A}", "capped=kept",
-                        f"cg_extra={a.cg_extra}"])                   # absent in pre-SP6 strips: means 0
+                        f"cg_extra={a.cg_extra}",                    # absent in pre-SP6 strips: means 0
+                        "moments=" + ("frames" if a.frame_moments else "z" if a.moments else "none")])
         hdr, removed = SR.strip_header(hdr, pg, co)
         tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
                    bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
