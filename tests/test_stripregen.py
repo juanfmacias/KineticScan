@@ -862,3 +862,44 @@ def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
          "--allow-model-mismatch", "--no-moments")
     r = subprocess.run(regen + ["--in", st0, "--out", str(tmp_path / "y.bam")], capture_output=True, text=True)
     assert r.returncode != 0 and "moments=none" in r.stderr and "--regen-law strip" in r.stderr
+
+
+def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
+    """CpGWindow_Compression_Feasibility M1/M2: the accounting reproduces the strip's kept count, every kept position
+    gets one reason, and residual coding decodes exactly."""
+    model = str(setup["tmp"] / "model")
+    st = str(tmp_path / "st.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    stats = json.load(open(st + ".strip.json"))["stats"]
+    out = str(tmp_path / "acc")
+    _run("cpgwin_accounting.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json",
+         "--out", out)
+    j = json.load(open(out + ".json"))
+    assert j["totals"]["decode_mismatch"] == 0
+    assert j["totals"]["kept"] == stats["kept"]
+    per_reason = sum(v for k, v in j["counts"].items() if "|" in k)
+    assert per_reason == stats["kept"]
+    assert j["sizes"]["all"]["raw_ipd"]["n"] == stats["kept"]
+    mpath = str(tmp_path / "m.txt"); open(mpath, "w").write(out + ".json\n")
+    _run("cpgwin_accounting.py", "aggregate", "--manifest", mpath, "--out", str(tmp_path / "agg"))
+    assert json.load(open(str(tmp_path / "agg.json")))["totals"]["kept"] == stats["kept"]
+
+
+def test_cpgwin_window_data_on_real_strands(setup):
+    """window_data on the synthetic reads: isolated CpGs only, whole windows modelled, finite residuals."""
+    from kineticscan import cpgwin as C
+    n_win = 0
+    for rec in _recs(setup["bam"])[:60]:
+        if rec.is_supplementary or rec.is_secondary:
+            continue
+        for name, ipd, pw, n, codes in SR._strands(rec):
+            if ipd is None or n < 3:
+                continue
+            so = SR.strand_obs(setup["model"], codes, ipd, pw, n)
+            d = C.window_data(setup["model"], so, codes)
+            p, iso = C.isolated_mask(codes)
+            assert set(d["p"].tolist()) <= set(p[iso].tolist())
+            assert np.isfinite(d["r0"]).all() and (d["var"] > 0).all()
+            assert ((codes[d["p"]] == 1) & (codes[d["p"] + 1] == 2)).all()
+            n_win += d["p"].size
+    assert n_win > 20
