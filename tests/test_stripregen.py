@@ -913,6 +913,46 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
     assert len(open(str(tmp_path / "agg.signature.tsv")).read().splitlines()) == 1 + 5 * 51 * 2
 
 
+def test_entropy_coding_counts_the_strip_and_scores_held_out(setup, tmp_path):
+    """Entropy_Coding_Feasibility: count sees exactly the strip's kept values (gap 50 = the default strip), both
+    halves; score's model-A bits equal the hand cross-entropy from the counts; report covers every model."""
+    spec = importlib.util.spec_from_file_location("ec", os.path.join(ROOT, "scripts", "entropy_coding.py"))
+    ec = importlib.util.module_from_spec(spec); spec.loader.exec_module(ec)
+    codes = np.array([0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    cc = ec.cpg_class(codes)                                    # CpG C at 1
+    assert cc[1] == 4 and cc[0] == 3 and cc[4] == 7 and cc[5] == 8 and cc[14] == 8 and cc[15] == 0
+    model = str(setup["tmp"] / "model")
+    st = str(tmp_path / "st.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    stats = json.load(open(st + ".strip.json"))["stats"]
+    common = ("--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--gap", "50")
+    out = str(tmp_path / "cnt")
+    _run("entropy_coding.py", "count", *common, "--out", out)
+    j = json.load(open(out + ".json"))["totals"]
+    assert j["kept"] == stats["kept"] == j["kept_half0"] + j["kept_half1"]
+    assert j["kept_half0"] > 0 and j["kept_half1"] > 0
+    z = np.load(out + ".npz")
+    assert int(z["h0_D_pw"].sum()) == j["kept_half0"] and int(z["h1_C_ipd"].sum()) == j["kept_half1"]
+    mpath = str(tmp_path / "m.txt"); open(mpath, "w").write(out + ".npz\n")
+    probs = str(tmp_path / "probs")
+    _run("entropy_coding.py", "fit", "--manifest", mpath, "--out", probs)
+    sc = str(tmp_path / "sc")
+    _run("entropy_coding.py", "score", *common, "--probs", probs, "--out", sc)
+    s = json.load(open(sc + ".json"))
+    assert sum(s["n"]["0|ipd"]) + sum(s["n"]["1|ipd"]) == stats["kept"]
+    # model A, alpha 16, half 0 scored by half 1's table, by hand from the counts
+    n0 = z["h0_A_ipd"].astype(float); m1 = z["h1_A_ipd"].astype(float) + 0.5; marg = m1 / m1.sum()
+    c1 = z["h1_A_ipd"].astype(float)
+    p = (c1 + 16 * marg) / (c1.sum() + 16)
+    assert abs(sum(s["bits"]["16|A_ipd|0"]) - float((n0 * -np.log2(p)).sum())) < 1e-3 * n0.sum()
+    smpath = str(tmp_path / "s.txt"); open(smpath, "w").write(sc + ".json\n")
+    _run("entropy_coding.py", "report", "--manifest", smpath, "--probs", probs, "--out", str(tmp_path / "rep"))
+    rows = json.load(open(str(tmp_path / "rep.json")))["rows"]
+    assert {r["model"] for r in rows} == {"A", "B", "C", "D"}
+    allA = [r for r in rows if r["model"] == "A" and r["group"] == "all" and r["alpha"] == 16][0]
+    assert allA["n_ipd"] == stats["kept"] and 0 < allA["bits_ipd"] <= 8.5
+
+
 def test_cpgwin_window_data_on_real_strands(setup):
     """window_data on the synthetic reads: isolated CpGs only, whole windows modelled, finite residuals."""
     from kineticscan import cpgwin as C
