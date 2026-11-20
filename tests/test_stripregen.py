@@ -885,6 +885,34 @@ def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
     assert json.load(open(str(tmp_path / "agg.json")))["totals"]["kept"] == stats["kept"]
 
 
+def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
+    """PadGap_Sweep stage 1: the (10, 50) grid point is the default strip's keep rule exactly; block deflate matches
+    cpgwin.deflate_size; the aggregate writes the whole grid and a signature profile."""
+    from kineticscan import cpgwin as C
+    spec = importlib.util.spec_from_file_location("pgs", os.path.join(ROOT, "scripts", "padgap_sweep.py"))
+    pgs = importlib.util.module_from_spec(spec); spec.loader.exec_module(pgs)
+    b = bytes(np.random.default_rng(0).integers(0, 40, 300000).astype(np.uint8))
+    bd = pgs.BlockDeflate(); bd.add(b[:1000]); bd.add(b[1000:])
+    assert bd.finish()["deflate"] == C.deflate_size(b)
+    assert pgs.isolated(np.array([5, 40, 60, 200]), 25).tolist() == [True, False, False, True]
+    model = str(setup["tmp"] / "model")
+    st = str(tmp_path / "st.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    stats = json.load(open(st + ".strip.json"))["stats"]
+    out = str(tmp_path / "pg")
+    _run("padgap_sweep.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json",
+         "--out", out, "--control-rate", "0.05")
+    j = json.load(open(out + ".json"))
+    assert j["sizes"]["10|50"]["kept"] == stats["kept"]
+    assert j["sizes"]["0|0"]["kept"] <= j["sizes"]["10|50"]["kept"]
+    assert j["totals"]["isolated_flags"] > 0 and j["totals"]["controls"] > 0
+    mpath = str(tmp_path / "m.txt"); open(mpath, "w").write(out + ".json\n")
+    _run("padgap_sweep.py", "aggregate", "--manifest", mpath, "--out", str(tmp_path / "agg"))
+    grid = open(str(tmp_path / "agg.grid.tsv")).read().splitlines()
+    assert len(grid) == 1 + len(pgs.PADS) * len(pgs.GAPS)
+    assert len(open(str(tmp_path / "agg.signature.tsv")).read().splitlines()) == 1 + 5 * 51 * 2
+
+
 def test_cpgwin_window_data_on_real_strands(setup):
     """window_data on the synthetic reads: isolated CpGs only, whole windows modelled, finite residuals."""
     from kineticscan import cpgwin as C
