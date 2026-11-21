@@ -16,8 +16,9 @@ Correlated draws along each strand through a Gaussian copula: "uncond" draws the
 conditions it on the kept null-looking positions. Without --latent the draws are independent, exactly as before.
 
   [--regen-law auto|strip|FILE]
-                              auto (default; DECISIONS #13): the F5 law beside the strip's law (LAW.json ->
-                              LAW.stripped_u.json, fit_nulllaw.py --population stripped --standardize-strands) with
+                              auto (default; DECISIONS #13, #14): the F5 law beside the strip's law, fitted at the
+                              strip's pad/gap (LAW.json -> LAW.stripped_u.padPgapG.json, else LAW.stripped_u.json;
+                              fit_nulllaw.py --population stripped --standardize-strands --pad P --gap G) with
                               --match-strand-frames --frame-rounds 4 (needs a strip with frame moments, the strip
                               default). strip: draw from the strip's own law (the pre-F5 default). FILE: (H4a-SP F1)
                               draw from this stripped-population law. Flags and redraws always use the strip's law.
@@ -83,9 +84,13 @@ def main():
             if sp.get("moments", "frames") != "frames":
                 sys.exit(f"{a.inp} was stripped with moments={sp['moments']}: --regen-law auto needs frame moments; "
                          "pass --regen-law strip for draws from the strip's law")
-            rl_path = (law_path[:-5] if law_path.endswith(".json") else law_path) + ".stripped_u.json"
-            if not os.path.exists(rl_path):
-                sys.exit(f"--regen-law auto: no F5 law at {rl_path} (fit_nulllaw.py --population stripped "
+            # DECISIONS #14: prefer the F5 law fitted at this strip's own pad/gap (LAW.stripped_u.padPgapG.json),
+            # then the plain LAW.stripped_u.json; the tau/pad/gap check below refuses a mismatch either way.
+            stem = law_path[:-5] if law_path.endswith(".json") else law_path
+            cands = [f"{stem}.stripped_u.pad{int(sp['pad'])}gap{int(sp['gap'])}.json", f"{stem}.stripped_u.json"]
+            rl_path = next((c for c in cands if os.path.exists(c)), None)
+            if rl_path is None:
+                sys.exit(f"--regen-law auto: no F5 law at {' or '.join(cands)} (fit_nulllaw.py --population stripped "
                          "--standardize-strands); pass --regen-law FILE, or --regen-law strip for the pre-F5 draws")
         else:
             rl_path = None if a.regen_law == "strip" else a.regen_law

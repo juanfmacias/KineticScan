@@ -119,7 +119,7 @@ def main():
                    help="stripped: only positions the strip strips (needs --strip-law; H4a-SP F1 regeneration law)")
     w.add_argument("--strip-law", default=None)
     w.add_argument("--tau", type=float, default=1e-3); w.add_argument("--pad", type=int, default=10)
-    w.add_argument("--gap", type=int, default=50)
+    w.add_argument("--gap", type=int, default=0)  # the strip default (DECISIONS #14)
     w.add_argument("--standardize-strands", action="store_true",
                    help="histogram per-strand standardized z (H4a-SP5 F5; needs --population stripped)")
     w.add_argument("--expect-strata", action="store_true",

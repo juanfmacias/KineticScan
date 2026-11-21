@@ -110,3 +110,34 @@ from consensus-only data.
   ±10 stripped population; it is used for ±12 strips without a refit (SP6 validated that pairing). F5 is a shape,
   so a pooled law cannot stand in for it; latent (AR) and `--match-strand-moments` runs need `--regen-law strip` or
   a law file.
+
+### 14. Strip closes no gaps by default (`--gap 0`; accepted by Juan 2026-11-21)
+- **Change:** the `stripregen.DEFAULTS` gap, and so `strip_kinetics.py --gap`, defaults to 0 instead of 50.
+  Stripped runs between kept intervals are no longer filled in. Pad (10), τ (1e-3) and the ±12 CpG margin are
+  unchanged.
+  - `fit_nulllaw.py reads --gap` follows it (default 0), so a new F5 law is fitted for the default strip.
+  - `regenerate_kinetics.py --regen-law auto` now looks first for the F5 law fitted at the strip's own pad and gap,
+    `LAW.stripped_u.padPgapG.json`, then the plain `LAW.stripped_u.json`. Its τ/pad/gap check still refuses a
+    mismatch.
+  - So gap-50 strips made before this change (SP6) regenerate exactly as before with the existing law, and gap-0
+    strips use `HG01081_s4.sitemodel.v2read1p.nulllaw_wr.stripped_u.pad10gap0.json` (F5 refit at pad 10 / gap 0,
+    array 51629526). No file was renamed or moved.
+  - `--gap 50` reproduces the old strip. `h4a_sp_strip.sbatch` pins it, because its reference strips are gap 50.
+- **Evidence (`Analysis/LongRead/KineticScan/PadGap_Sweep.md`, stages 1 and 2):**
+  - **Size:** gap 0 was the cheapest gap at every pad. At pad 10 it keeps 27.5% of the original kinetics in BAM
+    (SP6 35.8%) and 20.5% in CRAM (26.9%). The stripped BAM is 0.371× the original (0.443×).
+  - **Jasmine j26.1.3 round trip, 100k HG02486 reads:** original-vs-regenerated C+m flips are 0.0109% and 0.0108%,
+    against 0.0112% seed vs seed (excess −0.0003 pp; bar at most +0.005).
+  - **Net shift:** −0.0052 and −0.0053 pp (bar at most 0.006).
+- **Why the pad stays 10:** stage 1a found that PW-slow flags raise the IPD tail rate up to +11 bases, on one side
+  only.
+- **Costs and caveats:**
+  - **Noise floor:** the seed-vs-seed floor rises from 0.0090% to 0.0112%, because 75.0% of bases are regenerated
+    instead of 66.3%.
+  - **One-way loss:** SP6's one-way loss of called 5mC grows from −0.0035 to −0.0053 pp (about 1,010 net calls of
+    19.4 M). It is uniform with distance, and it grows with the regenerated fraction. Its cause is untested, and it
+    now sits closer to the 0.006 pp bar.
+  - **Pre-registration:** the F5 refit was a deviation from the pre-registration, which said F5 would not be
+    refit. The regenerator refuses a law fitted at another gap.
+  - **Scope:** tested on one sample (HG02486) with one model (HG01081 v2read1p).
+- **Follow-up, not run:** a one-sided pad for PW-slow flags (about −4 … +11).

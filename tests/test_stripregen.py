@@ -853,6 +853,11 @@ def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
     p = js["provenance"]["params"]
     assert p["regen_law_path"].endswith("law.stripped_u.json") and p["match_strand_frames"] and p["frame_rounds"] == 4
     assert js["stats"]["frame_strands"] > 0 and "frame_rounds_used" in js["stats"]
+    shutil.copy(str(tmp_path / "law.stripped_u.json"), str(tmp_path / "law.stripped_u.pad10gap0.json"))
+    out2 = str(tmp_path / "regen_pg.bam")                       # DECISIONS #14: the strip's own pad/gap law wins
+    _run("regenerate_kinetics.py", "--in", st, "--out", out2, "--seed", "0")
+    assert json.load(open(out2 + ".regen.json"))["provenance"]["params"]["regen_law_path"].endswith(
+        "law.stripped_u.pad10gap0.json")
     for r_, s_ in zip(_recs(out), _recs(st)):
         if s_.has_tag("Xm"):
             keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
@@ -869,7 +874,8 @@ def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
     gets one reason, and residual coding decodes exactly."""
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+         "--gap", "50")                                         # the accounting was defined at gap 50
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "acc")
     _run("cpgwin_accounting.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json",
@@ -886,7 +892,7 @@ def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
 
 
 def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
-    """PadGap_Sweep stage 1: the (10, 50) grid point is the default strip's keep rule exactly; block deflate matches
+    """PadGap_Sweep stage 1: the (10, 50) grid point is the SP6 strip's keep rule exactly; block deflate matches
     cpgwin.deflate_size; the aggregate writes the whole grid and a signature profile."""
     from kineticscan import cpgwin as C
     spec = importlib.util.spec_from_file_location("pgs", os.path.join(ROOT, "scripts", "padgap_sweep.py"))
@@ -897,7 +903,8 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
     assert pgs.isolated(np.array([5, 40, 60, 200]), 25).tolist() == [True, False, False, True]
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+         "--gap", "50")                                         # SP6's strip
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "pg")
     _run("padgap_sweep.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json",
@@ -914,7 +921,7 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
 
 
 def test_entropy_coding_counts_the_strip_and_scores_held_out(setup, tmp_path):
-    """Entropy_Coding_Feasibility: count sees exactly the strip's kept values (gap 50 = the default strip), both
+    """Entropy_Coding_Feasibility: count sees exactly the strip's kept values (gap 0 = the default strip), both
     halves; score's model-A bits equal the hand cross-entropy from the counts; report covers every model."""
     spec = importlib.util.spec_from_file_location("ec", os.path.join(ROOT, "scripts", "entropy_coding.py"))
     ec = importlib.util.module_from_spec(spec); spec.loader.exec_module(ec)
@@ -925,7 +932,7 @@ def test_entropy_coding_counts_the_strip_and_scores_held_out(setup, tmp_path):
     st = str(tmp_path / "st.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
     stats = json.load(open(st + ".strip.json"))["stats"]
-    common = ("--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--gap", "50")
+    common = ("--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--gap", "0")
     out = str(tmp_path / "cnt")
     _run("entropy_coding.py", "count", *common, "--out", out)
     j = json.load(open(out + ".json"))["totals"]

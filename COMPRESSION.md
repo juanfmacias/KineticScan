@@ -1,6 +1,6 @@
 # KineticScan compression track: strip and regenerate HiFi kinetics
 
-Status as of 2026-11-19 (code at commit 9553d44), longread-engineer. This is the entry point for the
+Status as of 2026-11-21 (defaults changed by DECISIONS #14: gap 0), longread-engineer. This is the entry point for the
 compression track. The aligned scoring track is `ALIGNED.md`; the inherited unaligned CLI is `README.md`.
 
 **Purpose (Juan, 2026-11-13).** Kinetics are 87.9% of a HiFi BAM's bytes (Design_v4 §2). Keep the real kinetics
@@ -13,18 +13,21 @@ answers as on the original file.
 - First real-data round trip: `RoundTrip_T1_T4_HG01081_s4_chr20.md`, `RoundTrip_v2_OnePass_HG01081_s4.md`.
 - The null laws: `NullLaw_v2ref_HG01081_s4.md`, `NullLaw_v3_WholeReads_HG01081.md`.
 - The Jasmine round trip, arm by arm with pre-registered criteria: `HG02486_2023Cells_Tests.md` (H2, H4a, AR, SP1–SP6).
-- Load-bearing choices: `DECISIONS.md` #12 (keep ±12 around CpGs) and #13 (F5 regeneration law, frame matching).
+- The pad/gap sweep that set gap 0: `PadGap_Sweep.md` (figures `Visualize_PadGap_Stage2.html`).
+- Load-bearing choices: `DECISIONS.md` #12 (keep ±12 around CpGs), #13 (F5 regeneration law, frame matching) and
+  #14 (no gap closing).
 All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`.
 
 ## 1. What it claims, and what it does not
 
 **Claims** (each measured on 100,000 HG02486 Revio reads, 4.09 Gb, unless stated):
-- **Size:** the stripped BAM is **0.443×** the original BAM (8.76 GB → 3.88 GB). For the ±10 strip, CRAM against
-  CRAM was 0.42× (6.50 → 2.71 GB).
+- **Size:** the stripped BAM is **0.371×** the original BAM (8.76 GB → 3.25 GB). The kept kinetics are **27.5%**
+  of the original kinetics in BAM and **20.5%** in CRAM. A CRAM of the strip is 0.28× the original BAM, rewritten
+  by the same samtools (2.35 of 8.43 GB). The old gap-50 default (SP6) was 0.443×, 35.8% and 26.9%.
 - **Jasmine 5mC calls survive the round trip.** Calls on regenerated kinetics differ from calls on the original at
-  **0.008%** of 19.4 M CpG calls (ML crossing 128). Two regenerations with different seeds differ from each
-  other at 0.009%. Within this test, a regenerated file is as close to the original as two regenerations are to
-  each other.
+  **0.011%** of 19.4 M CpG calls (ML crossing 128). Two regenerations with different seeds differ from each
+  other at 0.011% too. Within this test, a regenerated file is as close to the original as two regenerations are
+  to each other.
 - **Kept values are exact.** Every kept position is restored byte for byte, as codec V1 or raw frames.
 - **Regeneration is deterministic** in (model fingerprint, read name, strand, seed).
 - **No reference is needed.** Context comes from the read's own sequence, so it works on unaligned and aligned
@@ -41,9 +44,10 @@ All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/Kine
 - **Other libraries, cells or chemistries.** The model and laws were fitted on HG01081 (Revio cell
   m84046_230707_205716_s4) and tested on HG02486 (same instrument run and chemistry). Nothing else has been tested.
 - **Whole cells.** The largest test is 100,000 reads.
-- **Perfect agreement.** A one-way loss remains: regenerated reads have 0.0035 percentage points fewer CpGs
-  called methylated (about 690 net calls of 19.4 M), at every distance from regenerated bases. Its cause is
-  untested.
+- **Perfect agreement.** A one-way loss remains: regenerated reads have 0.0053 percentage points fewer CpGs
+  called methylated (about 1,010 net calls of 19.4 M), at every distance from regenerated bases.
+  - It was 0.0035 pp at gap 50, and it grows with the share of the read that is regenerated.
+  - Its cause is untested.
 
 ## 2. How it works
 
@@ -69,8 +73,11 @@ STRIPPED.bam.strip.json            REGEN.bam.regen.json       (counts, sizes, pr
 - **Regeneration law (F5)** `….nulllaw_wr.stripped_u.json`. This is the distribution of the kinetics the strip
   removes, as each strand's z standardized by its own mean and SD, per pass bin. It is fitted with
   `fit_nulllaw.py reads --population stripped --standardize-strands` on HG01081 records 300,001–600,000.
-- All three live in `/scratch/twlab/Juan/LongRead_Data/HG01081/sitemodel/`. Regeneration finds the F5 law by name:
-  `LAW.json` → `LAW.stripped_u.json`.
+- **F5 is fitted per pad/gap**, because the regenerator refuses a law fitted at a pad or gap other than the strip's.
+  - The default strip (pad 10, gap 0) uses `….nulllaw_wr.stripped_u.pad10gap0.json`.
+  - Gap-50 strips use `….nulllaw_wr.stripped_u.json`.
+- All of these live in `/scratch/twlab/Juan/LongRead_Data/HG01081/sitemodel/`. Regeneration finds the F5 law by
+  name: `LAW.json` → `LAW.stripped_u.padPgapG.json` for the strip's own pad and gap, else `LAW.stripped_u.json`.
 
 ### 2.2 Strip: what is kept (`stripregen.keep_mask`, plus `cg_extra`)
 Each position on each strand is kept or stripped:
@@ -82,10 +89,11 @@ Each position on each strand is kept or stripped:
    has real kinetics ±12 around it. This is a union, so it changes nothing else.
 3. **Flagged:** a tested position with any one-sided p (IPD slow or fast, PW slow or fast) below τ = 1e-3 is kept,
    padded by ±10 bases.
-4. **Gap closing:** stripped runs shorter than 50 bases between kept intervals are kept too.
+4. **Gap closing:** none by default (DECISIONS #14). With `--gap G`, stripped runs shorter than G bases between kept
+   intervals are kept too; the old default was 50.
 5. Everything else is stripped.
 
-On the 100k test, 33.7% of bases are kept:
+On the 100k test, 25.0% of bases are kept at the default. At the old gap-50 default (SP6) it was 33.7%:
 - CG mask 16.2%;
 - flags and padding 15.5%;
 - the ±12 margin 1.9%;
@@ -154,7 +162,8 @@ Options:
 | SP4 | match each strand's frame mean/SD instead (F4) | 0.718% | 0.690% | +0.03 pp |
 | SP4b | + 4 correction rounds (F4b) | 0.717% | 0.699% | +0.018 pp |
 | SP5 | per-strand standardized law (F5) | 0.719% | 0.709% | +0.010 pp |
-| **SP6 (default)** | **+ keep ±12 around CpGs** | **0.008%** | **0.009%** | **−0.001 pp** |
+| SP6 | + keep ±12 around CpGs | 0.008% | 0.009% | −0.001 pp |
+| **gap 0 (default)** | **no gap closing; F5 refit at pad 10 / gap 0** | **0.0109%** | **0.0112%** | **−0.0003 pp** |
 
 **What SP6 showed.**
 - At ±10, an isolated CpG's nearest regenerated base was 10 bases away, inside what Jasmine reads. At ±12 it is
@@ -179,7 +188,9 @@ sbatch --array=1-10 scripts/fit_nulllaw_reads.array.sbatch RAW.bam MODEL 300000 
     --population stripped --strip-law MODEL.nulllaw_wr.json --standardize-strands
 #   then: fit_nulllaw.py aggregate ... --law-out MODEL.nulllaw_wr.stripped_u.json
 
-# strip (defaults: tau 1e-3, pad 10, gap 50, cg-extra 2, moments and frame moments on; min passes from the model)
+#   (fit_nulllaw.py reads defaults to --pad 10 --gap 0, the strip default; for that strip name the law
+#    MODEL.nulllaw_wr.stripped_u.pad10gap0.json so auto regeneration finds it)
+# strip (defaults: tau 1e-3, pad 10, gap 0, cg-extra 2, moments and frame moments on; min passes from the model)
 scripts/strip_kinetics.py --in IN.bam --out STRIPPED.bam --model MODEL --nulllaw MODEL.nulllaw_wr.json
 
 # regenerate (default: F5 law beside the strip law, frame matching, 4 rounds)
@@ -203,6 +214,7 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0
   - the KineticScan commit and whether the tree was dirty;
   - the SLURM job id and host.
 - **Jasmine outputs** sit in `jasmine_j26.1.3/` directories named by version.
+- **The default (gap 0) files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/padgap/pg10_0/`.
 - **The SP6 files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/sp6/`.
 
 ## 6. Code map
@@ -216,11 +228,13 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0
 | `scripts/fit_nulllaw.py` | law fitting: `reads` tiles and `aggregate` |
 | `tests/test_stripregen.py` | strip/regenerate tests on a synthetic aligned BAM, incl. `test_default_strip_and_regeneration_use_f5` |
 
-Full suite: 167 tests (job 51375308). Run it on a compute node:
+Full suite: 180 tests (passed 2026-11-21, srun job 51677147). Run it on a compute node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
 
 ## 7. Open
-- The −0.0035 pp one-way 5mC loss (§1). It may come from Jasmine using a read-level kinetics summary; not tested.
+- The one-way 5mC loss (§1): −0.0053 pp at gap 0, −0.0035 pp at gap 50. It grows with the regenerated fraction and
+  may come from Jasmine using a read-level kinetics summary; not tested. It is now near the 0.006 pp bar.
+- A one-sided pad for PW-slow flags (about −4 … +11; `PadGap_Sweep.md` stage 1a).
 - H4b: a chemistry-matched caller and ONT agreement.
 - Whole-cell runs, other libraries and chemistries (the validation-data plan: HPRC2 Revio, then SMaHT tissues).
 - Speed (strip and regenerate are single-threaded Python).

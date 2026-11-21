@@ -2,7 +2,7 @@
 """Strip HiFi kinetics that the read-context model explains (kineticscan.stripregen; Design_v4).
 
   strip_kinetics.py --in HIFI.bam --out STRIPPED.bam --model PREFIX [--nulllaw PREFIX.nulllaw.json]
-                    [--tau 1e-3 --pad 10 --gap 50 --min-passes 3 --cg-extra 2]
+                    [--tau 1e-3 --pad 10 --gap 0 --min-passes 3 --cg-extra 2]
 
 Works on unaligned or aligned BAMs (all records, file order kept; the output is indexed if the input is
 coordinate-sorted). The model must be a read-context model (train_sitemodel.py --context read) with a null law
