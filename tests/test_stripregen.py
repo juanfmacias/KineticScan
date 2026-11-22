@@ -1003,3 +1003,55 @@ def test_cpgwin_window_data_on_real_strands(setup):
             assert ((codes[d["p"]] == 1) & (codes[d["p"] + 1] == 2)).all()
             n_win += d["p"].size
     assert n_win > 20
+
+
+def test_hybrid_kinetics_swaps_marginal_or_order_only(setup, tmp_path):
+    """OneWay_Loss: every hybrid keeps the kept positions' original bytes; at the regenerated positions ordR is the
+    original multiset in the regenerated rank order, margR the regenerated multiset in the original rank order,
+    shuffle a joint permutation of the original (IPD, PW) pairs; deterministic in the seed."""
+    out = str(tmp_path / "hy")
+    args = ("--orig", setup["bam"], "--stripped", setup["stripped"], "--regen", setup["regen"]["s0"],
+            "--modes", "ordR,margR,shuffle", "--threads", "1")
+    _run("hybrid_kinetics.py", *args, "--seed", "0", "--out", out)
+    _run("hybrid_kinetics.py", *args, "--seed", "0", "--out", out + "b")
+    st = json.load(open(out + ".json"))["stats"]
+    assert st["unchanged_secondary_supplementary"] == 1 and st["positions_changed"] > 0
+    orig, strp, regen = _recs(setup["bam"]), _recs(setup["stripped"]), _recs(setup["regen"]["s0"])
+    hy = {m: _recs(f"{out}.{m}.bam") for m in ("ordR", "margR", "shuffle")}
+    assert all(len(v) == len(orig) for v in hy.values())
+    for m in hy:
+        assert [list(r.get_tag("fi")) for r in hy[m]] == [list(r.get_tag("fi")) for r in _recs(f"{out}b.{m}.bam")]
+    changed = 0
+    for k, (ro, rs, rg) in enumerate(zip(orig, strp, regen)):
+        if not rs.has_tag("Xm"):
+            for m in hy:
+                assert list(hy[m][k].get_tag("fi")) == list(ro.get_tag("fi"))
+            continue
+        L = ro.query_length
+        for ivtag, it, pt in (("Xf", "fi", "fp"), ("Xr", "ri", "rp")):
+            keep = SR.decode_intervals(np.asarray(rs.get_tag(ivtag)), L)
+            s = ~keep
+            o = [np.asarray(ro.get_tag(t)).astype(np.int64) for t in (it, pt)]
+            g = [np.asarray(rg.get_tag(t)).astype(np.int64) for t in (it, pt)]
+            h = {m: [np.asarray(hy[m][k].get_tag(t)).astype(np.int64) for t in (it, pt)] for m in hy}
+            for m in hy:
+                for c in (0, 1):
+                    assert np.array_equal(h[m][c][keep], o[c][keep])
+            if not s.any():
+                continue
+            changed += 1
+            for c in (0, 1):
+                a_o, a_g = o[c][s], g[c][s]
+                x = h["ordR"][c][s]
+                assert np.array_equal(np.sort(x), np.sort(a_o))
+                lt = a_g[:, None] < a_g[None, :]
+                assert (x[:, None] <= x[None, :])[lt].all()          # follows the regenerated order
+                y = h["margR"][c][s]
+                assert np.array_equal(np.sort(y), np.sort(a_g))
+                lt = a_o[:, None] < a_o[None, :]
+                assert (y[:, None] <= y[None, :])[lt].all()          # follows the original order
+            po = sorted(zip(o[0][s].tolist(), o[1][s].tolist()))
+            assert sorted(zip(h["shuffle"][0][s].tolist(), h["shuffle"][1][s].tolist())) == po
+    assert changed > 10
+    z = np.load(out + ".marginal.npz")
+    assert int(z["hist"][0, 0].sum()) == int(z["hist"][1, 1].sum()) == st["positions_changed"]
