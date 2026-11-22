@@ -920,6 +920,31 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
     assert len(open(str(tmp_path / "agg.signature.tsv")).read().splitlines()) == 1 + 5 * 51 * 2
 
 
+def test_tau_sweep_reproduces_the_default_strip(setup, tmp_path):
+    """Tau_Sweep stage 1: the (tau 1e-3, pad 10) point is the default strip exactly (kept and flags); the log10 min-p
+    histogram below 1e-3 counts the same flags; tau 0 flags nothing; stricter tau never keeps more."""
+    spec = importlib.util.spec_from_file_location("ts", os.path.join(ROOT, "scripts", "tau_sweep.py"))
+    ts = importlib.util.module_from_spec(spec); spec.loader.exec_module(ts)
+    model = str(setup["tmp"] / "model")
+    st = str(tmp_path / "st.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    stats = json.load(open(st + ".strip.json"))["stats"]
+    out = str(tmp_path / "ts")
+    _run("tau_sweep.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--out", out)
+    j = json.load(open(out + ".json"))
+    assert j["sizes"]["0.001|10"]["kept"] == stats["kept"] and sum(j["flags"]["0.001"]) == stats["flagged"]
+    assert sum(j["flags"]["0"]) == 0 and stats["flagged"] > 0
+    k10 = [j["sizes"][f"{t:g}|10"]["kept"] for t in ts.TAUS]
+    assert all(x >= y for x, y in zip(k10, k10[1:]))
+    assert all(j["sizes"][f"{t:g}|0"]["kept"] <= j["sizes"][f"{t:g}|10"]["kept"] for t in ts.TAUS)
+    h = np.load(out + ".hist.npy")
+    below = int(round((-3 - ts.H_LO) / ts.H_STEP))
+    assert abs(int(h[:, :below].sum()) - stats["flagged"]) <= 2
+    mpath = str(tmp_path / "m.txt"); open(mpath, "w").write(out + ".json\n")
+    _run("tau_sweep.py", "aggregate", "--manifest", mpath, "--out", str(tmp_path / "agg"))
+    assert len(open(str(tmp_path / "agg.grid.tsv")).read().splitlines()) == 1 + len(ts.TAUS) * len(ts.PADS)
+
+
 def test_entropy_coding_counts_the_strip_and_scores_held_out(setup, tmp_path):
     """Entropy_Coding_Feasibility: count sees exactly the strip's kept values (gap 0 = the default strip), both
     halves; score's model-A bits equal the hand cross-entropy from the counts; report covers every model."""
