@@ -8,6 +8,9 @@ Per call pair and modification (C+m, A+a, ...): records identical / differing, s
 differs or that are present in only one file. Per kinetics pair (first
 --kin-records primary records): strands, strands whose fi/ri (and fp/rp) arrays differ, positions differing, and
 whether the per-strand multiset of values is equal. Writes OUT.json.
+Lattice_Snap.md adds, per call pair and modification, over the shared sites ("b minus a", p = (ML + 0.5) / 256):
+shift_p = mean (p_b - p_a) and shift_called = (up - down) / n (flips across ML 128), each with a read-clustered SE
+(ratio estimator, as in mmml_direction.py).
 """
 import argparse, json, os, sys
 import numpy as np
@@ -33,6 +36,7 @@ def main():
         name, fa, fb = p.split(":")
         n = 0
         per = {}                                  # mod -> [records identical, records differing, sites, sites differ]
+        acc = {}                                  # mod -> [R, sum n, sum n^2, (sum s, sum s^2, sum s*n) for p, called]
         with pysam.AlignmentFile(fa, "rb", check_sq=False) as A, pysam.AlignmentFile(fb, "rb", check_sq=False) as B:
             for ra, rb in zip(A.fetch(until_eof=True), B.fetch(until_eof=True)):
                 if ra.query_name != rb.query_name:
@@ -45,9 +49,27 @@ def main():
                     e[0 if x == y else 1] += 1
                     sh = x.keys() & y.keys()
                     e[2] += len(sh); e[3] += sum(x[q] != y[q] for q in sh) + len(x.keys() ^ y.keys())
-        res["calls"][name] = dict(records=n, by_mod={k: dict(records_identical=v[0], records_differing=v[1],
-                                                          shared_sites=v[2], sites_differing=v[3])
-                                                   for k, v in sorted(per.items())})
+                    if sh:
+                        xa = np.array([x[q] for q in sh], float); ya = np.array([y[q] for q in sh], float)
+                        sp = float(((ya - xa) / 256).sum())
+                        sc = float(((xa < 128) & (ya >= 128)).sum() - ((xa >= 128) & (ya < 128)).sum())
+                        nr = float(len(sh))
+                        c = acc.setdefault(k, np.zeros(9))
+                        c += [1, nr, nr * nr, sp, sp * sp, sp * nr, sc, sc * sc, sc * nr]
+        def shift(c, j):
+            R, N, N2, S1, S2, SN = c[0], c[1], c[2], c[j], c[j + 1], c[j + 2]
+            if N == 0:
+                return 0.0, 0.0
+            m = S1 / N
+            v = max(S2 - 2 * m * SN + m * m * N2, 0.0) * (R / (R - 1) if R > 1 else 0.0) / (N * N)
+            return m, float(np.sqrt(v))
+        bm = {}
+        for k, v in sorted(per.items()):
+            bm[k] = dict(records_identical=v[0], records_differing=v[1], shared_sites=v[2], sites_differing=v[3])
+            if k in acc:
+                (mp, sep), (mc, sec) = shift(acc[k], 3), shift(acc[k], 6)
+                bm[k].update(shift_p=mp, se_p=sep, shift_called=mc, se_called=sec)
+        res["calls"][name] = dict(records=n, by_mod=bm)
         print(name, res["calls"][name], flush=True)
     for p in a.kin:
         name, fh, fo = p.split(":")

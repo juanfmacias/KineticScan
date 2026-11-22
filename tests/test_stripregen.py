@@ -1055,3 +1055,31 @@ def test_hybrid_kinetics_swaps_marginal_or_order_only(setup, tmp_path):
     assert changed > 10
     z = np.load(out + ".marginal.npz")
     assert int(z["hist"][0, 0].sum()) == int(z["hist"][1, 1].sum()) == st["positions_changed"]
+
+
+def test_hybrid_snap_v1_and_parity():
+    """Lattice_Snap.md: snapV1 lands every value on the codec-V1 decode grid, nearest first, ties split; snapV1par
+    moves only odd values below 64, by one, at about the tabulated rate, keeping the mean."""
+    spec = importlib.util.spec_from_file_location("hk", os.path.join(ROOT, "scripts", "hybrid_kinetics.py"))
+    hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
+    g = hk.GRID
+    assert g[0] == 0 and g[-1] == 952 and g.size == 256 and np.all(np.diff(g) > 0)
+    rng = np.random.default_rng(0)
+    x = np.arange(0, 1200)
+    y = hk.snap_v1(x, rng)
+    assert np.isin(y, g).all()
+    assert np.array_equal(y[:64], x[:64]) and np.array_equal(y[g], g)           # on-grid values unchanged
+    assert (np.abs(y - x)[x <= 952] <= np.diff(g).max() // 2).all()            # nearest grid point
+    assert y[193] == 192 and y[195] == 196 and (y[953:] == 952).all()
+    ties = hk.snap_v1(np.full(20000, 65), rng)                                  # 65: tie between 64 and 66
+    assert set(np.unique(ties)) == {64, 66} and abs((ties == 66).mean() - 0.5) < 0.02
+    h = np.zeros((2, 2, 512), np.int64)
+    h[:, :, :64] = 1000
+    h[0, :, 1:64:2] = 500                                                       # orig: odd half as frequent
+    q = hk.parity_table(h)
+    assert np.allclose(q[:, 1:64:2], 0.5) and np.allclose(q[:, 0:64:2], 0)
+    v = rng.integers(0, 64, 200000)
+    w = hk.parity_move(v, q[0], rng)
+    d = w - v
+    assert set(np.unique(d)) <= {-1, 0, 1} and not d[v % 2 == 0].any()
+    assert abs((d[v % 2 == 1] != 0).mean() - 0.5) < 0.01 and abs(d.mean()) < 0.005

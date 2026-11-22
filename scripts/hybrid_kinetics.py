@@ -11,6 +11,12 @@ change, per strand and per channel (IPD, PW):
   margR    the regenerated values, rearranged into the original values' rank order
            (regenerated marginal, original order)
   shuffle  the original values randomly permuted, IPD and PW together (original marginal, no order)
+Lattice_Snap.md adds two modes that act on the regenerated values in their regenerated order:
+  snapV1     each regenerated value moved to the nearest codec-V1 decode value (0-63 exact, 64-190 step 2,
+             192-444 step 4, 448-952 step 8), ties at random
+  snapV1par  snapV1, then each odd value k < 64 moved to k-1 or k+1 (half each) with probability q_k; the table
+             (per channel) comes from --parity-npz, a PREFIX.marginal.npz: q_k = max(0, 1 - d_orig / d_regen),
+             d = count(k) / mean(count(k-1), count(k+1)) in its pooled histograms
 Rank ties are broken at random (seeded by seed, read name and strand). Kept positions stay the original bytes
 (checked per read against both the original and the regenerated record). Secondary and supplementary records
 are written unchanged and counted. Writes PREFIX.<mode>.bam per mode, PREFIX.json (counts, provenance), and
@@ -24,7 +30,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from kineticscan import sitectx as S, stripregen as SR  # noqa: E402
 
-MODES = ("ordR", "margR", "shuffle")
+MODES = ("ordR", "margR", "shuffle", "snapV1", "snapV1par")
+GRID = np.concatenate([np.arange(0, 64), np.arange(64, 191, 2), np.arange(192, 445, 4), np.arange(448, 953, 8)])
 STRANDS = (("f", 0, "Xf", "fi", "fp"), ("r", 1, "Xr", "ri", "rp"))
 HMAX = 512
 QS = (0.01, 0.10, 0.25, 0.50, 0.75, 0.90, 0.99)
@@ -47,8 +54,45 @@ def rearrange(values, by, rng):
     return np.sort(values)[ranks(by, rng)]
 
 
-def hybrid_strand(mode, o_i, o_p, g_i, g_p, rng):
+def snap_v1(v, rng):
+    """Each value moved to the nearest codec-V1 decode value (GRID); ties at random; above 952 -> 952."""
+    x = np.asarray(v, np.int64)
+    j = np.clip(np.searchsorted(GRID, x), 1, GRID.size - 1)
+    lo, hi = GRID[j - 1], GRID[j]
+    dl, dh = x - lo, hi - x
+    up = (dh < dl) | ((dh == dl) & (rng.random(x.size) < 0.5))
+    out = np.where(up, hi, lo)
+    out = np.where(x <= 0, 0, np.where(x >= GRID[-1], GRID[-1], out))
+    return np.where(np.isin(x, GRID), x, out)
+
+
+def parity_table(hist):
+    """q[k] for k = 0..63 (nonzero only at odd k) from a [orig|regen, ipd|pw, bin] histogram: per channel."""
+    q = np.zeros((2, 64))
+    for c in range(2):
+        for k in range(1, 64, 2):
+            d = [hist[f, c, k] / max(0.5 * (hist[f, c, k - 1] + hist[f, c, k + 1]), 1) for f in (0, 1)]
+            q[c, k] = max(0.0, 1.0 - d[0] / d[1]) if d[1] > 0 else 0.0
+    return q
+
+
+def parity_move(v, q, rng):
+    """Each odd v < 64 moves to v-1 or v+1 (half each) with probability q[v]."""
+    x = np.asarray(v, np.int64).copy()
+    m = (x < 64) & (x % 2 == 1)
+    idx = np.flatnonzero(m)
+    mv = idx[rng.random(idx.size) < q[x[idx]]]
+    x[mv] += np.where(rng.random(mv.size) < 0.5, -1, 1)
+    return x
+
+
+def hybrid_strand(mode, o_i, o_p, g_i, g_p, rng, par=None):
     """New (IPD, PW) at the regenerated positions from the original (o) and regenerated (g) values there."""
+    if mode == "snapV1":
+        return snap_v1(g_i, rng).astype(g_i.dtype), snap_v1(g_p, rng).astype(g_p.dtype)
+    if mode == "snapV1par":
+        return (parity_move(snap_v1(g_i, rng), par[0], rng).astype(g_i.dtype),
+                parity_move(snap_v1(g_p, rng), par[1], rng).astype(g_p.dtype))
     if mode == "ordR":
         return rearrange(o_i, g_i, rng), rearrange(o_p, g_p, rng)
     if mode == "margR":
@@ -70,10 +114,18 @@ def main():
         ap.add_argument(k, required=True)
     ap.add_argument("--seed", type=int, default=0); ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--max-records", type=int, default=0)
+    ap.add_argument("--parity-npz", default=None, help="PREFIX.marginal.npz for snapV1par's parity table")
     a = ap.parse_args()
     modes = a.modes.split(",")
     if not set(modes) <= set(MODES):
         sys.exit(f"--modes must be from {MODES}")
+    par = None
+    if "snapV1par" in modes:
+        if not a.parity_npz:
+            sys.exit("snapV1par needs --parity-npz")
+        par = parity_table(np.load(a.parity_npz)["hist"])
+    # per strand and snap mode: relative change of the whole strand's mean and SD of frames, vs the regenerated read
+    drift = {m: [] for m in modes if m.startswith("snap")}
     fo = pysam.AlignmentFile(a.orig, "rb", check_sq=False)
     fs = pysam.AlignmentFile(a.stripped, "rb", check_sq=False)
     fg = pysam.AlignmentFile(a.regen, "rb", check_sq=False)
@@ -131,10 +183,17 @@ def main():
                                             for q in np.quantile(np.log1p(v.astype(float)), QS)])
             for m in modes:
                 rng = _rng(a.seed if m != "shuffle" else a.seed + 1_000_003, ro.query_name, name)
-                ni, np_ = hybrid_strand(m, ov_i, ov_p, gv_i, gv_p, rng)
+                ni, np_ = hybrid_strand(m, ov_i, ov_p, gv_i, gv_p, rng, par)
                 hi, hp = o_i.copy(), o_p.copy()
                 hi[s] = ni; hp[s] = np_
                 new[m][(it, pt)] = (hi, hp)
+                if m in drift:
+                    row = []
+                    for x, g in ((hi, g_i), (hp, g_p)):
+                        x, g = x.astype(float), g.astype(float)
+                        row += [x.mean() / g.mean() - 1 if g.mean() > 0 else 0.0,
+                                x.std() / g.std() - 1 if g.std() > 0 else 0.0]
+                    drift[m].append(row)
         for m in modes:
             r = SR._copy_record(ro)
             for (it, pt), (hi, hp) in new[m].items():
@@ -145,7 +204,15 @@ def main():
         o.close()
     q = np.array(qrows, float) if qrows else np.zeros((0, 1 + 4 * len(QS)))
     np.savez(a.out + ".marginal.npz", hist=hist, quantiles=q, qs=np.array(QS), hmax=HMAX)
-    S.write_json(dict(stats=st, modes=modes, seed=a.seed, outputs={m: f"{a.out}.{m}.bam" for m in modes},
+    dsum = {}
+    for m, rows in drift.items():
+        d = np.abs(np.array(rows, float)) if rows else np.zeros((0, 4))
+        dsum[m] = {k: dict(median=float(np.median(d[:, j])) if d.size else 0.0,
+                           p95=float(np.quantile(d[:, j], 0.95)) if d.size else 0.0,
+                           max=float(d[:, j].max()) if d.size else 0.0)
+                   for j, k in enumerate(("ipd_mean", "ipd_sd", "pw_mean", "pw_sd"))}
+    S.write_json(dict(stats=st, modes=modes, seed=a.seed, strand_moment_drift_abs_rel=dsum,
+                      parity_q=par.tolist() if par is not None else None, outputs={m: f"{a.out}.{m}.bam" for m in modes},
                       provenance=S.provenance(a.orig, dict(vars(a), stripped=a.stripped, regen=a.regen))),
                  a.out + ".json")
     print(json.dumps(st))
