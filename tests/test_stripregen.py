@@ -1121,3 +1121,71 @@ def test_hybrid_qmap7m_rematches_moments():
     a, b = mi.astype(float), g.astype(float)
     assert abs(a.mean() / b.mean() - 1) < 0.005 and abs(a.std() / b.std() - 1) < 0.005   # rounding, clip at 0
     assert si.size == 7 and sp.size == 7
+
+
+def test_regen_fixedpoint_finds_nothing_then_finds_planted_values(setup, tmp_path):
+    """Review_2026-11-23 check #2: a regeneration conditioned on the strip's law and tau leaves no flagged or capped
+    value at regenerated positions (scored as the regenerator scores a draw); a planted extreme value and a planted
+    cap at regenerated positions are both found."""
+    out = str(tmp_path / "fp")
+    _run("regen_fixedpoint.py", "--stripped", setup["stripped"], "--regen", setup["regen"]["s0"], "--out", out)
+    j = json.load(open(out + ".json"))
+    assert j["records"] == len(_recs(setup["stripped"])) and j["regenerated"] > 0 and j["strands"] > 0
+    assert j["a_flagged"] == 0 and j["a_capped"] == 0 and j["a_nonfinite"] == 0
+    assert sum(j["a_min_p_log10_hist"]["counts"]) == j["regenerated"]
+    # plant one extreme IPD and one capped PW at regenerated positions of the first strand that has any
+    st = {r.query_name + str(r.flag): r for r in _recs(setup["stripped"])}
+    with pysam.AlignmentFile(setup["regen"]["s0"]) as b:
+        hdr = b.header
+        recs = list(b.fetch(until_eof=True))
+    done = False
+    for r in recs:
+        s = st[r.query_name + str(r.flag)]
+        if done or not s.has_tag("Xm") or s.has_tag("Xs"):
+            continue
+        keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), r.query_length)
+        reg = np.flatnonzero(~keep)
+        if reg.size < 2:
+            continue
+        fi = np.asarray(r.get_tag("fi")).copy(); fp = np.asarray(r.get_tag("fp")).copy()
+        big = 254 if fi.dtype.itemsize == 1 else 944
+        cap = 255 if fp.dtype.itemsize == 1 else codec.MAX_FRAMES
+        fi[reg[0]] = big; fp[reg[1]] = cap
+        code = "B" if fi.dtype.itemsize == 1 else "H"
+        r.set_tag("fi", array.array(code, fi.tolist())); r.set_tag("fp", array.array(code, fp.tolist()))
+        done = True
+    assert done
+    bad = str(tmp_path / "bad.bam")
+    with pysam.AlignmentFile(bad, "wb", header=hdr) as o:
+        for r in recs:
+            o.write(r)
+    out2 = str(tmp_path / "fp2")
+    _run("regen_fixedpoint.py", "--stripped", setup["stripped"], "--regen", bad, "--out", out2)
+    j2 = json.load(open(out2 + ".json"))
+    assert j2["a_flagged"] >= 1 and j2["a_capped"] == 1 and j2["b_capped_regen"] >= 1
+    mpath = str(tmp_path / "m.txt"); open(mpath, "w").write(out + ".json\n" + out2 + ".json\n")
+    _run("regen_fixedpoint.py", "aggregate", "--manifest", mpath, "--out", str(tmp_path / "agg"))
+    assert json.load(open(str(tmp_path / "agg.json")))["regenerated"] == j["regenerated"] + j2["regenerated"]
+
+
+def test_audit_strands_counts_what_the_strip_would_drop(setup, tmp_path):
+    """Review_2026-11-23 check #5: one channel missing or a wrong length is counted as dropped; pairs of
+    full-length arrays, and strands with neither array, are not."""
+    recs = _recs(setup["bam0"])[:4]
+    with pysam.AlignmentFile(setup["bam0"]) as b:
+        hdr = b.header
+    r1, r2, r3 = recs[1], recs[2], recs[3]
+    r1.set_tag("rp", None)                                            # reverse: only IPD
+    v = list(r2.get_tag("fi")); r2.set_tag("fi", array.array("B", v[:-1]))   # forward IPD one short
+    for t in ("fi", "fp", "ri", "rp"):                                # no kinetics at all
+        r3.set_tag(t, None)
+    p = str(tmp_path / "a.bam")
+    with pysam.AlignmentFile(p, "wb", header=hdr) as o:
+        for r in recs:
+            o.write(r)
+    out = str(tmp_path / "au")
+    _run("audit_strands.py", "--bam", p, "--out", out)
+    j = json.load(open(out + ".json"))
+    assert j["records"] == 4 and j["records_with_kinetics"] == 3
+    assert j["strands"] == {"ok": 4, "only_ipd": 1, "ipd_length": 1, "both_absent": 2}
+    assert j["strands_dropped_silently"] == 2 and len(j["examples"]) == 2
