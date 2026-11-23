@@ -1083,3 +1083,41 @@ def test_hybrid_snap_v1_and_parity():
     d = w - v
     assert set(np.unique(d)) <= {-1, 0, 1} and not d[v % 2 == 0].any()
     assert abs((d[v % 2 == 1] != 0).mean() - 0.5) < 0.01 and abs(d.mean()) < 0.005
+
+
+def test_hybrid_qmap_matches_stored_quantiles():
+    """Quantile_Sweep.md: qmapK maps a strand's regenerated values onto K stored quantiles of the original values,
+    keeps their order, stores K uint16 per channel, and leaves strands with < MIN_Q_N positions alone."""
+    spec = importlib.util.spec_from_file_location("hk", os.path.join(ROOT, "scripts", "hybrid_kinetics.py"))
+    hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
+    rng = np.random.default_rng(1)
+    n = 200000
+    o = np.floor(rng.lognormal(2.4, 0.7, n)).astype(np.uint16)                  # "original"
+    g = np.floor(rng.lognormal(2.5, 0.55, n)).astype(np.uint16)                 # too-narrow "regenerated"
+    for mode, ps in hk.PSETS.items():
+        m, st = hk.qmap(o, g, ps, np.random.default_rng(2))
+        assert m.dtype == g.dtype and st.dtype == np.uint16 and st.size == len(ps)
+        lo, lm = np.log1p(o.astype(float)), np.log1p(m.astype(float))
+        d_before = np.abs(np.quantile(np.log1p(g.astype(float)), ps) - np.quantile(lo, ps))
+        d_after = np.abs(np.quantile(lm, ps) - np.quantile(lo, ps))
+        assert (d_after <= 0.03).all() and d_after.max() < 0.25 * d_before.max(), mode
+        gi = np.argsort(g, kind="stable")
+        gs, ms = g[gi].astype(int), m[gi].astype(int)
+        assert (ms[1:][gs[1:] > gs[:-1]] >= ms[:-1][gs[1:] > gs[:-1]]).all()     # monotone in g
+    same, none = hk.qmap(o[:40], g[:40], hk.PSETS["qmap7"], rng)
+    assert none is None and np.array_equal(same, g[:40])
+    ident, _ = hk.qmap(o, o, hk.PSETS["qmap15"], np.random.default_rng(3))      # o onto itself: ~unchanged
+    assert np.mean(ident != o) < 0.05
+
+
+def test_hybrid_qmap7m_rematches_moments():
+    """Quantile_Sweep.md: qmap7m = qmap7, then the regenerated mean and SD restored (in frames)."""
+    spec = importlib.util.spec_from_file_location("hk", os.path.join(ROOT, "scripts", "hybrid_kinetics.py"))
+    hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
+    rng = np.random.default_rng(4)
+    o = np.floor(rng.lognormal(2.4, 0.8, 50000)).astype(np.uint16)
+    g = np.floor(rng.lognormal(2.5, 0.55, 50000)).astype(np.uint16)
+    mi, mp, (si, sp) = hk.hybrid_strand("qmap7m", o, o, g, g, np.random.default_rng(5))
+    a, b = mi.astype(float), g.astype(float)
+    assert abs(a.mean() / b.mean() - 1) < 0.005 and abs(a.std() / b.std() - 1) < 0.005   # rounding, clip at 0
+    assert si.size == 7 and sp.size == 7

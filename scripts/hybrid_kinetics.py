@@ -17,6 +17,14 @@ Lattice_Snap.md adds two modes that act on the regenerated values in their regen
   snapV1par  snapV1, then each odd value k < 64 moved to k-1 or k+1 (half each) with probability q_k; the table
              (per channel) comes from --parity-npz, a PREFIX.marginal.npz: q_k = max(0, 1 - d_orig / d_regen),
              d = count(k) / mean(count(k-1), count(k+1)) in its pooled histograms
+Quantile_Sweep.md adds qmap3 / qmap7 / qmap15: the regenerated values (regenerated order) mapped per strand and channel
+onto K stored quantiles of the original values at the regenerated positions. Both are dequantized,
+x = log1p(v + u), u ~ U[0, 1); the stored quantiles are rounded to 1/512 (uint16); the map is piecewise linear in x
+between the regenerated values' own K quantiles and the stored ones, shifted by the end offset beyond them;
+output floor(expm1(y)). Strands with < MIN_Q_N regenerated positions are left unmapped (counted). The stored
+quantiles of each mode are written as PREFIX.<mode>.qbytes (uint16 LE; read, strand, channel, quantile order).
+qmap7m is qmap7 followed by an affine re-match, in frames, to the regenerated values' mean and SD at those
+positions (which F4 set to the stored per-strand targets), rounded and clipped at 0.
 Rank ties are broken at random (seeded by seed, read name and strand). Kept positions stay the original bytes
 (checked per read against both the original and the regenerated record). Secondary and supplementary records
 are written unchanged and counted. Writes PREFIX.<mode>.bam per mode, PREFIX.json (counts, provenance), and
@@ -30,7 +38,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from kineticscan import sitectx as S, stripregen as SR  # noqa: E402
 
-MODES = ("ordR", "margR", "shuffle", "snapV1", "snapV1par")
+PSETS = {"qmap3": (0.01, 0.5, 0.99),
+         "qmap7": (0.01, 0.10, 0.25, 0.50, 0.75, 0.90, 0.99),
+         "qmap15": (0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.975, 0.99, 0.995),
+         "qmap9t": (0.01, 0.10, 0.25, 0.50, 0.75, 0.90, 0.99, 0.999, 0.9999)}
+REMATCH = {"qmap7m": "qmap7"}
+QSTEP = 512
+MODES = ("ordR", "margR", "shuffle", "snapV1", "snapV1par") + tuple(PSETS) + tuple(REMATCH)
 GRID = np.concatenate([np.arange(0, 64), np.arange(64, 191, 2), np.arange(192, 445, 4), np.arange(448, 953, 8)])
 STRANDS = (("f", 0, "Xf", "fi", "fp"), ("r", 1, "Xr", "ri", "rp"))
 HMAX = 512
@@ -86,8 +100,38 @@ def parity_move(v, q, rng):
     return x
 
 
+def qmap(o, g, ps, rng):
+    """(mapped g, stored uint16 quantiles) for one strand and channel; (g, None) when too few positions."""
+    n = g.size
+    if n < MIN_Q_N:
+        return g, None
+    xo = np.log1p(o.astype(float) + rng.random(n))
+    xg = np.log1p(g.astype(float) + rng.random(n))
+    stored = np.rint(np.quantile(xo, ps) * QSTEP).astype(np.uint16)
+    tq = stored.astype(float) / QSTEP
+    sq = np.maximum.accumulate(np.quantile(xg, ps)) + np.arange(len(ps)) * 1e-12
+    y = np.interp(xg, sq, tq)
+    y = np.where(xg < sq[0], xg + (tq[0] - sq[0]), np.where(xg > sq[-1], xg + (tq[-1] - sq[-1]), y))
+    out = np.clip(np.floor(np.expm1(y) + 1e-9), 0, 65535)
+    return out.astype(g.dtype), stored
+
+
+def rematch(x, g):
+    """x moved affinely (in frames) to g's mean and SD, rounded, clipped at 0."""
+    xf, gf = x.astype(float), g.astype(float)
+    sx = xf.std()
+    y = gf.mean() + (xf - xf.mean()) * (gf.std() / sx if sx > 0 else 1.0)
+    return np.clip(np.rint(y), 0, 65535).astype(g.dtype)
+
+
 def hybrid_strand(mode, o_i, o_p, g_i, g_p, rng, par=None):
     """New (IPD, PW) at the regenerated positions from the original (o) and regenerated (g) values there."""
+    if mode in PSETS or mode in REMATCH:
+        ps = PSETS[REMATCH.get(mode, mode)]
+        (mi, si), (mp, sp) = qmap(o_i, g_i, ps, rng), qmap(o_p, g_p, ps, rng)
+        if mode in REMATCH and si is not None:
+            mi, mp = rematch(mi, g_i), rematch(mp, g_p)
+        return mi, mp, (si, sp)
     if mode == "snapV1":
         return snap_v1(g_i, rng).astype(g_i.dtype), snap_v1(g_p, rng).astype(g_p.dtype)
     if mode == "snapV1par":
@@ -125,7 +169,10 @@ def main():
             sys.exit("snapV1par needs --parity-npz")
         par = parity_table(np.load(a.parity_npz)["hist"])
     # per strand and snap mode: relative change of the whole strand's mean and SD of frames, vs the regenerated read
-    drift = {m: [] for m in modes if m.startswith("snap")}
+    drift = {m: [] for m in modes if m.startswith("snap") or m in PSETS or m in REMATCH}
+    qbytes = {m: open(f"{a.out}.{m}.qbytes", "wb") for m in modes if m in PSETS or m in REMATCH}
+    qfit = {m: [] for m in qbytes}            # per strand: QS of log1p(mapped) - QS of log1p(orig), ipd then pw
+    qst = {m: dict(strands_mapped=0, strands_unmapped_small=0) for m in qbytes}
     fo = pysam.AlignmentFile(a.orig, "rb", check_sq=False)
     fs = pysam.AlignmentFile(a.stripped, "rb", check_sq=False)
     fg = pysam.AlignmentFile(a.regen, "rb", check_sq=False)
@@ -183,7 +230,18 @@ def main():
                                             for q in np.quantile(np.log1p(v.astype(float)), QS)])
             for m in modes:
                 rng = _rng(a.seed if m != "shuffle" else a.seed + 1_000_003, ro.query_name, name)
-                ni, np_ = hybrid_strand(m, ov_i, ov_p, gv_i, gv_p, rng, par)
+                r_ = hybrid_strand(m, ov_i, ov_p, gv_i, gv_p, rng, par)
+                ni, np_ = r_[0], r_[1]
+                if m in qbytes:
+                    si_, sp_ = r_[2]
+                    if si_ is None:
+                        qst[m]["strands_unmapped_small"] += 1
+                    else:
+                        qst[m]["strands_mapped"] += 1
+                        qbytes[m].write(si_.astype("<u2").tobytes()); qbytes[m].write(sp_.astype("<u2").tobytes())
+                        qfit[m].append([float(x) for v, w in ((ni, ov_i), (np_, ov_p)) for x in
+                                        np.quantile(np.log1p(v.astype(float)), QS)
+                                        - np.quantile(np.log1p(w.astype(float)), QS)])
                 hi, hp = o_i.copy(), o_p.copy()
                 hi[s] = ni; hp[s] = np_
                 new[m][(it, pt)] = (hi, hp)
@@ -200,8 +258,12 @@ def main():
                 _set(r, it, hi); _set(r, pt, hp)
             r.set_tag("Xg", f"hybrid:{m}:{a.seed}", "Z")
             outs[m].write(r)
-    for o in outs.values():
+    for o in list(outs.values()) + list(qbytes.values()):
         o.close()
+    qsum = {m: dict(qst[m], bytes_raw=os.path.getsize(f"{a.out}.{m}.qbytes"), qs=list(QS),
+                    fit_mean_diff_ipd=np.mean(qfit[m], axis=0)[:len(QS)].tolist() if qfit[m] else None,
+                    fit_mean_diff_pw=np.mean(qfit[m], axis=0)[len(QS):].tolist() if qfit[m] else None)
+            for m in qbytes}
     q = np.array(qrows, float) if qrows else np.zeros((0, 1 + 4 * len(QS)))
     np.savez(a.out + ".marginal.npz", hist=hist, quantiles=q, qs=np.array(QS), hmax=HMAX)
     dsum = {}
@@ -211,7 +273,7 @@ def main():
                            p95=float(np.quantile(d[:, j], 0.95)) if d.size else 0.0,
                            max=float(d[:, j].max()) if d.size else 0.0)
                    for j, k in enumerate(("ipd_mean", "ipd_sd", "pw_mean", "pw_sd"))}
-    S.write_json(dict(stats=st, modes=modes, seed=a.seed, strand_moment_drift_abs_rel=dsum,
+    S.write_json(dict(stats=st, modes=modes, seed=a.seed, strand_moment_drift_abs_rel=dsum, qmap=qsum,
                       parity_q=par.tolist() if par is not None else None, outputs={m: f"{a.out}.{m}.bam" for m in modes},
                       provenance=S.provenance(a.orig, dict(vars(a), stripped=a.stripped, regen=a.regen))),
                  a.out + ".json")
