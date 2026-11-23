@@ -22,8 +22,9 @@ STRANDS = (("f", "fi", "fp", "fn"), ("r", "ri", "rp", "rn"))
 
 
 def strand_status(rec, it, pt):
-    """One of: ok, both_absent, only_ipd, only_pw, ipd_length, pw_length, both_length, empty_read.
-    Only "ok" and "both_absent" lose nothing in the strip; every other case is dropped silently."""
+    """One of: ok, both_absent, both_empty, only_ipd, only_pw, ipd_length, pw_length, both_length, empty_read.
+    "ok", "both_absent" and "both_empty" (both arrays present with no values, as ccs writes a strand with no
+    passes) lose nothing in the strip; every other case is dropped silently."""
     L = rec.query_length
     hi, hp = rec.has_tag(it), rec.has_tag(pt)
     if not hi and not hp:
@@ -35,6 +36,8 @@ def strand_status(rec, it, pt):
     li, lp = len(rec.get_tag(it)), len(rec.get_tag(pt))
     if li == L and lp == L:
         return "ok"
+    if li == 0 and lp == 0:
+        return "both_empty"
     if li != L and lp != L:
         return "both_length"
     return "ipd_length" if li != L else "pw_length"
@@ -61,10 +64,12 @@ def main():
                 cnt[st] += 1
                 if st == "ok":
                     dtypes["B,S" if np.asarray(rec.get_tag(it)).dtype.itemsize >= 2 else "B,C"] += 1
-                elif st != "both_absent" and len(ex) < a.examples:
+                elif st not in ("both_absent", "both_empty") and len(ex) < a.examples:
                     ex.append(dict(qname=rec.query_name, strand=name, status=st, L=rec.query_length,
+                                   len_ipd=len(rec.get_tag(it)) if rec.has_tag(it) else None,
+                                   len_pw=len(rec.get_tag(pt)) if rec.has_tag(pt) else None,
                                    n=rec.get_tag(nt) if rec.has_tag(nt) else None))
-    lost = sum(v for k, v in cnt.items() if k not in ("ok", "both_absent"))
+    lost = sum(v for k, v in cnt.items() if k not in ("ok", "both_absent", "both_empty"))
     out = dict(records=records, records_with_kinetics=with_kin, strands=dict(cnt), strands_dropped_silently=lost,
                ok_dtypes=dict(dtypes), examples=ex, seconds=round(time.time() - t0, 1),
                provenance=S.provenance(a.bam, dict(vars(a))))

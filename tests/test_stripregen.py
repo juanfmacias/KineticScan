@@ -1171,10 +1171,11 @@ def test_regen_fixedpoint_finds_nothing_then_finds_planted_values(setup, tmp_pat
 def test_audit_strands_counts_what_the_strip_would_drop(setup, tmp_path):
     """Review_2026-11-23 check #5: one channel missing or a wrong length is counted as dropped; pairs of
     full-length arrays, and strands with neither array, are not."""
-    recs = _recs(setup["bam0"])[:4]
+    recs = _recs(setup["bam0"])[:5]
     with pysam.AlignmentFile(setup["bam0"]) as b:
         hdr = b.header
-    r1, r2, r3 = recs[1], recs[2], recs[3]
+    r1, r2, r3, r4 = recs[1], recs[2], recs[3], recs[4]
+    r4.set_tag("ri", array.array("B", [])); r4.set_tag("rp", array.array("B", []))   # no passes: empty, not lost
     r1.set_tag("rp", None)                                            # reverse: only IPD
     v = list(r2.get_tag("fi")); r2.set_tag("fi", array.array("B", v[:-1]))   # forward IPD one short
     for t in ("fi", "fp", "ri", "rp"):                                # no kinetics at all
@@ -1186,6 +1187,6 @@ def test_audit_strands_counts_what_the_strip_would_drop(setup, tmp_path):
     out = str(tmp_path / "au")
     _run("audit_strands.py", "--bam", p, "--out", out)
     j = json.load(open(out + ".json"))
-    assert j["records"] == 4 and j["records_with_kinetics"] == 3
-    assert j["strands"] == {"ok": 4, "only_ipd": 1, "ipd_length": 1, "both_absent": 2}
+    assert j["records"] == 5 and j["records_with_kinetics"] == 4
+    assert j["strands"] == {"ok": 5, "only_ipd": 1, "ipd_length": 1, "both_absent": 2, "both_empty": 1}
     assert j["strands_dropped_silently"] == 2 and len(j["examples"]) == 2
