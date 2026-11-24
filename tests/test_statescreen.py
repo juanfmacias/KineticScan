@@ -91,3 +91,61 @@ def test_collector_caps_counts_and_excludes_cg_cores():
     assert col.data(a)["r0"].shape == (50, C.NK, 2)
     assert col.occ[a] == L - 25 and col.need[a] == 0
     assert all(not SS.has_cg_table()[k] for k in col.parts)
+
+
+def _patch_windows(m, rng, share, centre=None, amp=1.2):
+    """Windows with a 7-base slow patch (IPD) in `share` of them, centred at `centre` (offset) or anywhere."""
+    d = _windows(m, rng)
+    has = rng.random(m) < share
+    off = np.arange(C.K_LO, C.K_HI + 1)
+    c = np.full(m, centre) if centre is not None else rng.integers(C.K_LO + 3, C.K_HI - 2, size=m)
+    bump = amp * np.exp(-0.5 * ((off[None, :] - c[:, None]) / 1.5) ** 2)
+    d["r0"][:, :, 0] += bump * has[:, None]
+    return d
+
+
+def test_core_locked_patch_is_locked_and_floating_patch_is_not():
+    rng = np.random.default_rng(5)
+    s = SS.anchor_core(_patch_windows(5000, rng, 0.3, centre=3), _patch_windows(5000, rng, 0.3, centre=3))
+    assert s["locked"], s
+    assert all(-1 <= s[f"peak_{k}"] <= 6 for k in ("centre", "left", "right"))
+    f = SS.anchor_core(_patch_windows(5000, rng, 0.6), _patch_windows(5000, rng, 0.6))
+    assert not f["locked"], f
+    assert f["peak_left"] < -1 or f["peak_right"] > 6
+    # Note: the centre start does NOT necessarily put a floating patch at the core (here it peaked elsewhere), so
+    # the screen's anchoring worry is a possibility the control tests, not a certainty.
+
+
+def test_locked_patch_beats_floating_pool():
+    rng = np.random.default_rng(6)
+    locked = SS.anchor_core(_patch_windows(5000, rng, 0.3, centre=3, amp=1.6),
+                            _patch_windows(5000, rng, 0.3, centre=3, amp=1.6))
+    pool = SS.anchor_core(_patch_windows(5000, rng, 0.3, amp=1.6), _patch_windows(5000, rng, 0.3, amp=1.6))
+    assert locked["gain2_centre"] - pool["gain2_centre"] >= 0.05, (locked, pool)
+
+
+def test_anchor_collector_draws_eligible_cg_free_starts_and_fills():
+    rng = np.random.default_rng(7)
+    L = 3000
+    col = SS.AnchorCollector(nsets=3, cap=40, q=0.2, seed=0)
+    seen = []
+    for _ in range(10):
+        codes = rng.integers(0, 4, size=L).astype(np.int8)
+        so = dict(modelled=np.ones(L, bool), cg=np.zeros(L, bool), censored=np.zeros(L, bool), n=4,
+                  ctx=np.zeros((L, 12), np.int8), y_ipd=np.arange(L, dtype=float), y_pw=np.zeros(L),
+                  off_ipd=0.0, off_pw=0.0)
+        so["cg"][1000:1100] = True
+        col.add(_FakeModel(), so, codes)
+        seen.append(codes)
+        if col.full():
+            break
+    assert col.full()
+    for r in range(3):
+        d = col.data(r)
+        assert d["r0"].shape == (40, C.NK, 2)
+        starts = d["r0"][:, -C.K_LO, 0].astype(int)            # y_ipd = position, so offset 0 holds the start
+        assert ((starts < 1000 - C.K_HI) | (starts > 1099 - C.K_LO)).all()
+    cg = SS.has_cg_table()
+    first = SS.core_ids(seen[0])
+    s0 = [int(x) for x in col.parts[0][0][0][:, -C.K_LO, 0]]
+    assert not any(cg[first[x]] for x in s0)

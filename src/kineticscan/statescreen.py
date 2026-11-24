@@ -94,6 +94,10 @@ class Collector:
         if p.size == 0:
             return
         self.occ += np.bincount(c, minlength=self.occ.size)
+        self._take(model, so, p, c)
+
+    def _take(self, model, so: Dict, p: np.ndarray, c: np.ndarray) -> None:
+        """Store the windows at starts p under keys c, the first `need[c]` met per key."""
         order = np.argsort(c, kind="stable"); c_s, p_s = c[order], p[order]
         first = np.searchsorted(c_s, c_s, side="left")
         rank = np.arange(c_s.size) - first
@@ -161,3 +165,61 @@ def max_run(seq: str) -> int:
         cur = cur + 1 if a == b else 1
         best = max(best, cur)
     return best
+
+
+# --- anchoring control (StateScreen_CGfree_6mer.md, "Anchoring control") ---
+
+class AnchorCollector(Collector):
+    """`nsets` pooled sets of windows anchored at randomly chosen eligible CG-free core starts (any core).
+
+    Each eligible start is drawn with probability q and assigned to a random set; each set keeps its first `cap`.
+    The key of a window is its set number, so data(r) gives set r in the same form as a core."""
+
+    def __init__(self, nsets: int, cap: int, q: float, seed: int = 0, k: int = CORE):
+        super().__init__(cap, k)
+        self.nsets = nsets; self.q = q
+        self.rng = np.random.default_rng(seed)
+        self.cg = self.excluded
+        self.excluded = np.zeros(nsets, bool)
+        self.need = np.full(nsets, cap, np.int64)
+        self.occ = np.zeros(nsets, np.int64)
+
+    def add(self, model, so: Dict, codes: np.ndarray) -> None:
+        L = codes.size
+        p = eligible_starts(so, L)
+        if p.size == 0:
+            return
+        ids = core_ids(codes, self.k)
+        p = p[p < ids.size]
+        c = ids[p]
+        p = p[(c >= 0) & ~self.cg[np.maximum(c, 0)]]
+        p = p[self.rng.random(p.size) < self.q]
+        if p.size == 0:
+            return
+        s = self.rng.integers(self.nsets, size=p.size)
+        self.occ += np.bincount(s, minlength=self.nsets)
+        self._take(model, so, p, s)
+
+
+LEFT, RIGHT, CENTRE = (-11, -10, -9), (9, 10, 11), (0, 1, 2)
+LOCK = (-1, 6)
+
+
+def peak_offset(prm: Dict) -> int:
+    """Offset (window coordinates) of the largest |delta_1 - delta_0| in IPD at K = 2."""
+    diff = np.abs(prm["delta"][1][:, 0, 0] - prm["delta"][0][:, 0, 0])
+    return int(np.argmax(diff)) + C.K_LO
+
+
+def anchor_core(dfit: Dict, dte: Dict, iters: int = 30) -> Dict:
+    """K = 1 and K = 2 from the centre start and from the two shifted starts; held-out gains and peak offsets."""
+    ff, tt = C.demean(dfit), C.demean(dte)
+    ll1 = C.heldout_ll(tt, C.fit_em_k(ff, 1, iters=iters))
+    out = {}
+    for name, core in (("centre", CENTRE), ("left", LEFT), ("right", RIGHT)):
+        prm = C.fit_em_k(ff, 2, iters=iters, core=core)
+        out[f"gain2_{name}"] = C.heldout_ll(tt, prm) - ll1
+        out[f"peak_{name}"] = peak_offset(prm)
+        out[f"minor_{name}"] = float(prm["pi"].min())
+    out["locked"] = bool(all(LOCK[0] <= out[f"peak_{s}"] <= LOCK[1] for s in ("left", "right")))
+    return out
