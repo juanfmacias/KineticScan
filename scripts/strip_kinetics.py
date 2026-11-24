@@ -9,6 +9,9 @@
   Xk/Xl. --protect-cg keeps the CG mask and --cg-extra on top (arm A). Records are processed in chunks so the
   state decoding is batched; output order is unchanged.
 
+  [--threads N]  model, decide and strip in N worker processes, each on a contiguous shard of whole record
+  chunks; the shards are concatenated in order, so the output has the same records as one process.
+
 Works on unaligned or aligned BAMs (all records, file order kept; the output is indexed if the input is
 coordinate-sorted). The model must be a read-context model (train_sitemodel.py --context read) with a null law
 (fit_nulllaw.py). Writes STRIPPED.bam and STRIPPED.bam.strip.json (counts, sizes, provenance). Regenerate with
@@ -19,6 +22,7 @@ import pysam
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, statemodel as SM  # noqa: E402
+from kineticscan import shard as SH  # noqa: E402
 
 CHUNK = 128                                         # records per state-decoding chunk
 
@@ -68,6 +72,8 @@ def main():
     ap.add_argument("--cg-extra", type=int, default=2,
                     help="H4a-SP6: also keep this many positions per side past the CG mask (default 2: +-12; "
                          "DECISIONS #12). 0 gives the pre-SP6 +-10 strip")
+    ap.add_argument("--threads", type=int, default=1,
+                    help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--state-model", default=None, help="all-context state model prefix (fit_statemodel.py)")
     ap.add_argument("--protect-cg", action="store_true", help="with --state-model: keep the CG mask (arm A)")
     ap.add_argument("--allow-reference-context", action="store_true",
@@ -112,11 +118,15 @@ def main():
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
                            f"states={sm.S}"] if sm is not None else []))
         hdr, removed = SR.strip_header(hdr, pg, co)
+        indexed = sorted_ and b.has_index()
+
+    def strip_range(vo, nmax, out_path):
+        """Model, decide and strip records [vo, vo + nmax) (all records when vo is None) into out_path."""
         tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
                    bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
                    why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, kept_by_flag=0, kept_by_cg_extra=0)
         # a supplementary's kinetics are dropped only if its primary is in this input with identical arrays
-        lookup = pysam.AlignmentFile(a.inp, "rb") if (sorted_ and b.has_index()) else None
+        lookup = pysam.AlignmentFile(a.inp, "rb") if indexed else None
         if sm is not None:
             tot["state_positions"] = 0
 
@@ -130,9 +140,14 @@ def main():
                     tot[k] = tot.get(k, 0) + st[k]
                 o.write(rec)
 
-        with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
+        with pysam.AlignmentFile(a.inp, "rb", check_sq=False) as b, \
+                pysam.AlignmentFile(out_path, "wb", header=hdr) as o:
+            if vo is not None:
+                b.seek(vo)
             buf, drops = [], []
             for rec in b.fetch(until_eof=True):
+                if nmax is not None and tot["records"] >= nmax:
+                    break
                 tot["records"] += 1
                 drop = False
                 if rec.is_supplementary or rec.is_secondary:
@@ -147,6 +162,16 @@ def main():
                 flush(buf, drops)
         if lookup is not None:
             lookup.close()
+        return tot
+
+    if a.threads > 1:
+        # kineticscan.shard: shards cut at multiples of CHUNK records (the state decoding batch), so the output
+        # equals a one-process run; without a state model every record is independent
+        counts, run = SH.run(a.inp, a.out, strip_range, a.threads, CHUNK if sm is not None else 1)
+        tot = SH.add_counts(counts)
+        tot.update(threads=run["threads"], shards=run["shards"])
+    else:
+        tot = strip_range(None, None, a.out)
     if sorted_:
         pysam.index(a.out)
     tot["kept_fraction"] = tot["kept"] / max(tot["bases"], 1)

@@ -11,6 +11,7 @@ and the header gets a @PG line. Supplementary/secondary records get their primar
 through the SA tag; an indexed, coordinate-sorted input is needed for those). Writes REGEN.bam and
 REGEN.bam.regen.json.
 
+  [--threads N]               regenerate in N worker processes on contiguous record shards; same output.
   [--latent ARLATENT.json --latent-mode uncond|cond]   (kineticscan.arlatent, H4a-AR)
 Correlated draws along each strand through a Gaussian copula: "uncond" draws the latent from its prior, "cond"
 conditions it on the kept null-looking positions. Without --latent the draws are independent, exactly as before.
@@ -35,12 +36,15 @@ import pysam
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, statemodel as SM  # noqa: E402
+from kineticscan import shard as SH  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--threads", type=int, default=1,
+                    help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
     ap.add_argument("--latent", default=None)
     ap.add_argument("--latent-mode", choices=("uncond", "cond"), default=None)
@@ -125,14 +129,22 @@ def main():
         pg = dict(ID=f"kineticscan-regenerate.{len(hdr.get('PG', []))}", PN="kineticscan-regenerate",
                   VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
         hdr = SR.regen_header(hdr, pg)
+
+    def regen_range(vo, nmax, out_path):
+        """Regenerate records [vo, vo + nmax) (all records when vo is None) into out_path."""
         tot = dict(records=0, bases=0, regenerated=0, supplementary_or_secondary=0)
         if a.match_strand_frames:
             tot.update(frame_strands=0, frame_fallback=0)
             if a.frame_rounds > 1:
                 tot.update(frame_rounds_used=0, frame_outside_tol=0)
         lookup = pysam.AlignmentFile(a.inp, "rb") if sorted_ else None
-        with pysam.AlignmentFile(a.out, "wb", header=hdr) as o:
+        with pysam.AlignmentFile(a.inp, "rb", check_sq=False) as b, \
+                pysam.AlignmentFile(out_path, "wb", header=hdr) as o:
+            if vo is not None:
+                b.seek(vo)
             for rec in b.fetch(until_eof=True):
+                if nmax is not None and tot["records"] >= nmax:
+                    break
                 tot["records"] += 1
                 prim = None
                 if rec.has_tag("Xs"):
@@ -149,6 +161,15 @@ def main():
                 o.write(rec)
         if lookup is not None:
             lookup.close()
+        return tot
+
+    if a.threads > 1:
+        # kineticscan.shard: draws are keyed by read and strand, so the output equals a one-process run
+        counts, run = SH.run(a.inp, a.out, regen_range, a.threads, 1)
+        tot = SH.add_counts(counts)
+        tot.update(threads=run["threads"], shards=run["shards"])
+    else:
+        tot = regen_range(None, None, a.out)
     if sorted_:
         pysam.index(a.out)
     tot["regenerated_fraction"] = tot["regenerated"] / max(tot["bases"], 1)
