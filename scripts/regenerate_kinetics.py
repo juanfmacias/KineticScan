@@ -34,7 +34,7 @@ import argparse, json, os, sys, time
 import pysam
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR  # noqa: E402
+from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, statemodel as SM  # noqa: E402
 
 
 def main():
@@ -78,6 +78,12 @@ def main():
         model = M.ExpectedModel(a.model or sp["model"], molpause=False)
         if model.fingerprint != sp["fingerprint"]:
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
+        sm = None
+        if "state_model" in sp:                       # Spec_StateModel_AllContexts.md: draws centred on stored states
+            sm = SM.StateModel.load(sp["state_model"])
+            if sm.fingerprint() != sp["state_fingerprint"]:
+                sys.exit(f"state model {sm.fingerprint()} is not the one this file was stripped with "
+                         f"({sp['state_fingerprint']})")
         law_path = a.nulllaw or sp["nulllaw"]
         law = NL.load(model, law_path)
         if auto:
@@ -132,9 +138,9 @@ def main():
                 st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]),
                                          latent=latent, latent_mode=a.latent_mode,
                                          match_moments=a.match_strand_moments,
-                                         match_frames=a.match_strand_frames, frame_rounds=a.frame_rounds)
+                                         match_frames=a.match_strand_frames, frame_rounds=a.frame_rounds, sm=sm)
                 for k in st:
-                    tot[k] += st[k]
+                    tot[k] = tot.get(k, 0) + st[k]
                 o.write(rec)
         if lookup is not None:
             lookup.close()

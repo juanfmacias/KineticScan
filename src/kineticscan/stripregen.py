@@ -42,7 +42,7 @@ import numpy as np
 from . import codec, molscore as MS, nulllaw as NL, sitectx as S, sitemodel as M
 
 KIN = ("fi", "ri", "fp", "rp")
-STRIP_TAGS = ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xm", "Xs")
+STRIP_TAGS = ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xm", "Xs", "Xk", "Xl")
 _COMP = np.array([3, 2, 1, 0] + [255] * 252, np.uint8)
 DEFAULTS = dict(tau=1e-3, pad=10, gap=0, min_passes=3)
 
@@ -259,7 +259,8 @@ def xm_array(rec) -> np.ndarray:
 
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
                  min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False,
-                 frame_moments: bool = False, cg_extra: int = 0) -> Dict:
+                 frame_moments: bool = False, cg_extra: int = 0, state: Optional[Dict] = None,
+                 protect_cg: bool = False) -> Dict:
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
@@ -270,7 +271,12 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     positions.
     cg_extra (H4a-SP6): also keep every position within cg_extra of the CG mask (A = 10: +-10 becomes
     +-(10 + cg_extra)), then close gaps again. A union with the default keep set: testing, flags and their padding
-    are unchanged, so the kept set is a superset. The extra positions are counted in kept_by_cg_extra."""
+    are unchanged, so the kept set is a superset. The extra positions are counted in kept_by_cg_extra.
+    state (Spec_StateModel_AllContexts.md): {"sm": StateModel, "f"/"r": dict(so, sa, path, post)} for strands with
+    at least min_passes passes, precomputed in batches by the caller (statemodel.strip_states). The keep rule is
+    then statemodel.keep_mask (each value against the states its neighbours support, no CG mask), and the stored
+    path goes into Xk (forward) / Xl (reverse), zeroed at kept positions. protect_cg (arm A): the CG mask and
+    cg_extra are kept as before, on top of the state rule. Without protect_cg, cg_extra is ignored."""
     if frame_moments and not moments:
         raise ValueError("frame_moments needs moments (Xm layout: 5 + 4 z moments + 4 frame moments)")
     st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
@@ -286,6 +292,9 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     xm = []
     for name, ipd, pw, n, codes in _strands(rec):
         ivtag, itag, ptag = ("Xf", "Xi", "Xp") if name == "f" else ("Xr", "Xj", "Xq")
+        ktag = "Xk" if name == "f" else "Xl"
+        if state is not None:
+            rec.set_tag(ktag, array.array("I", []))
         if ipd is None:
             rec.set_tag(ivtag, array.array("I", [])); xm += [0, 0, 0, 1, 0]
             if moments:
@@ -296,6 +305,23 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         if n < min_passes:
             keep, nflag, so = np.ones(L, bool), 0, dict(off_ipd=0.0, off_pw=0.0)   # untested: keep it all
             so["tested"] = np.zeros(L, bool)
+        elif state is not None:
+            from . import statemodel as SMod
+            sd_ = state[name]
+            so, sm = sd_["so"], state["sm"]
+            keep, nflag = SMod.keep_mask(model, law, so, sd_["sa"], sm, sd_["post"], tau, pad, gap)
+            if protect_cg:
+                k1 = _close_gaps(keep | ((so["cg"] | dilate(so["cg"], cg_extra)) & so["modelled"]), gap)
+                nextra = int((k1 & ~keep).sum())
+                keep = k1
+                st["kept_by_cg_extra"] = st.get("kept_by_cg_extra", 0) + nextra
+                so = dict(so, tested=so["tested"] & ~so["cg"])  # the CG mask is kept whole, as today
+            else:
+                so = dict(so, cg=np.zeros_like(so["cg"]))      # no CG mask: CG contexts are judged like any other
+            path = np.asarray(sd_["path"], np.int8).copy()
+            path[keep] = 0                                  # kept values carry themselves
+            rec.set_tag(ktag, array.array("I", SMod.encode_path(path).tolist()))
+            st["state_positions"] = st.get("state_positions", 0) + int((path > 0).sum())
         else:
             so = strand_obs(model, codes, ipd, pw, n)
             keep, nflag = keep_mask(model, law, so, tau, pad, gap)
@@ -376,7 +402,7 @@ def solve_frame_map(base, s, dz, M_, S_, m0, g0, tol=FRAME_TOL, iters=FRAME_ITER
 
 
 def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=None, tau=None, max_tries=20,
-                 u=None, moments=None, frame_moments=None, info=None, frame_rounds=1):
+                 u=None, moments=None, frame_moments=None, info=None, frame_rounds=1, shift=None, scale=None):
     """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx.
 
     A stripped position is one the keep rule did NOT flag, so its original value is a draw from the null
@@ -391,13 +417,19 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     frame_moments: optional (mean, SD of IPD frames, mean, SD of PW frames) from the strip (H4a-SP4 F4): the same
     affine map in z, with (m, g) solved so the frames (before the codec) have that mean and SD; z moments, if given,
     are only the solve's start. A failed solve falls back to the z map (or none); info counts strands and fallbacks.
-    frame_rounds (H4a-SP4b F4b): rounds of target correction on the stored values; 1 is F4 exactly."""
+    frame_rounds (H4a-SP4b F4b): rounds of target correction on the stored values; 1 is F4 exactly.
+    shift, scale (Spec_StateModel_AllContexts.md §5): (k, 2) per-position state offsets delta[s, k] and
+    sqrt(lam[s, k]) for IPD and PW. Draws are then centred and scaled on each position's stored state; flags are
+    judged against that state. None: the site model, exactly as before."""
     k = ctx.shape[0]
     nb = model.pass_bin(int(n))
     nvec = np.full(k, n, float)
     mu, var = model.expected(ctx, nvec, "ipd")
     mup, varp = model.expected(ctx, nvec, "pw")
     sd, sdp = np.sqrt(var), np.sqrt(varp)
+    if shift is not None:
+        mu = mu + shift[:, 0]; mup = mup + shift[:, 1]
+        sd = sd * scale[:, 0]; sdp = sdp * scale[:, 1]
     q = (lambda f: np.rint(np.clip(f, 0, None))) if raw else (lambda f: codec.decode(codec.encode(f)).astype(float))
 
     def bad_at(idx, zi, zp):
@@ -495,7 +527,7 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
 
 def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, tau=None, latent=None,
                       latent_mode=None, match_moments: bool = False, match_frames: bool = False,
-                      frame_rounds: int = 1) -> Dict:
+                      frame_rounds: int = 1, sm=None) -> Dict:
     """Restore full kinetics on one stripped record in place. Supplementary/secondary records need their
     stripped `primary` (same read); they get the primary's regenerated arrays (same seed, same draws).
     law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames).
@@ -515,7 +547,7 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
             raise ValueError(f"{rec.query_name}: {rec.get_tag('Xs')} record needs its primary to regenerate")
         p = _copy_record(primary)
         regenerate_record(p, model, sampler, seed, law=law, tau=tau, latent=latent, latent_mode=latent_mode,
-                          match_moments=match_moments, match_frames=match_frames, frame_rounds=frame_rounds)
+                          match_moments=match_moments, match_frames=match_frames, frame_rounds=frame_rounds, sm=sm)
         for t in KIN:
             if p.has_tag(t):
                 v = p.get_tag(t); rec.set_tag(t, array.array(_arr_code(v), list(v)))
@@ -531,8 +563,11 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
         raise ValueError(f"{rec.query_name}: match_frames needs a strip made with --frame-moments (Xm has none)")
     codes = native_codes(rec)
     L = codes.size
-    for si, (name, ivtag, itag, ptag, out_i, out_p, ntag) in enumerate((
-            ("f", "Xf", "Xi", "Xp", "fi", "fp", "fn"), ("r", "Xr", "Xj", "Xq", "ri", "rp", "rn"))):
+    has_states = rec.has_tag("Xk")
+    if has_states and sm is None:
+        raise ValueError(f"{rec.query_name}: stripped with a state model (Xk) but none was given")
+    for si, (name, ivtag, itag, ptag, out_i, out_p, ntag, ktag) in enumerate((
+            ("f", "Xf", "Xi", "Xp", "fi", "fp", "fn", "Xk"), ("r", "Xr", "Xj", "Xq", "ri", "rp", "rn", "Xl"))):
         present = xm[si, 0] > 0
         if not present:
             rec.set_tag(out_i, array.array("B", [])); rec.set_tag(out_p, array.array("B", []))
@@ -556,11 +591,19 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
                     u = latent_uniforms(model, law, tau, latent, latent_mode, rng, c, ctx, ok, keep, ipd, pw, raw,
                                         n, xm[si, 1], xm[si, 2])
                     u = (u[0][strip], u[1][strip])
+                shift = scale = None
+                if has_states:
+                    from . import statemodel as SMod
+                    path = SMod.decode_path(np.asarray(rec.get_tag(ktag)), L).astype(np.int64)
+                    key = SMod.class_keys(c)
+                    shift = sm.delta[path, key][strip]; scale = np.sqrt(sm.lam[path, key][strip])
+                    st["state_positions"] = st.get("state_positions", 0) + int((path[strip] > 0).sum())
                 f_i, f_p = _draw_frames(model, sampler, rng, ctx[strip], n, xm[si, 1], xm[si, 2], raw=raw,
                                         law=law, tau=tau, u=u,
                                         moments=xm[si, 5:9] if (match_moments or match_frames) else None,
                                         frame_moments=xm[si, 9:13] if match_frames else None,
-                                        info=st if match_frames else None, frame_rounds=frame_rounds)
+                                        info=st if match_frames else None, frame_rounds=frame_rounds,
+                                        shift=shift, scale=scale)
                 if raw:
                     ipd[strip] = np.rint(f_i).astype(np.uint16); pw[strip] = np.rint(f_p).astype(np.uint16)
                 else:
@@ -571,6 +614,8 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
             rec.set_tag(out_p, array.array(code, pw.tolist()))
             st["bases"] += L
         rec.set_tag(ivtag, None); rec.set_tag(itag, None); rec.set_tag(ptag, None)
+        if has_states:
+            rec.set_tag(ktag, None)
     rec.set_tag("Xm", None)
     rec.set_tag("Xg", f"regenerated:{seed}", "Z")
     return st
