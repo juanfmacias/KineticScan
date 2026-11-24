@@ -112,6 +112,11 @@ def main():
                 float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
             sys.exit(f"{rl_path} was fitted for tau/pad/gap {regen_law['tau']}/{regen_law['pad']}/"
                      f"{regen_law['gap']}, the strip used {sp['tau']}/{sp['pad']}/{sp['gap']}")
+        if sm is not None and rl_path and regen_law.get("state_fingerprint") != sp["state_fingerprint"]:
+            sys.exit(f"{rl_path} was fitted for state model {regen_law.get('state_fingerprint')}, the strip used "
+                     f"{sp['state_fingerprint']} (fit_nulllaw.py reads --state-model)")
+        if sm is None and regen_law.get("state_fingerprint"):
+            sys.exit(f"{rl_path} was fitted for a state-model strip; this strip has no state model")
         sampler = NL.Sampler(regen_law)
         prov = S.provenance(a.inp, dict(vars(a), regen_law_path=rl_path, strip_params=sp, **M.model_provenance(model),
                                         latent_params=latent["params"] if latent else None,

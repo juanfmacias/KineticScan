@@ -103,6 +103,73 @@ def reads_acc(bam, model, skip, nmax, min_passes=None, strip_law=None, tau=None,
     return acc, recs
 
 
+def reads_acc_state(bam, model, sm, skip, nmax, strip_law, tau, pad, gap, protect_cg=False, cg_extra=2,
+                    standardize=True, min_passes=None, chunk=128):
+    """reads_acc for a strip made with a state model (Spec_StateModel_AllContexts.md): the positions the state keep
+    rule strips, with each value's z measured against its STORED state (the posterior draw the strip stores, same
+    rng), which is what the regenerator draws around. No CG mask unless protect_cg (arm A: CG mask and cg_extra kept,
+    as in the strip). Strands are decoded in chunks of records, as in strip_kinetics.py."""
+    import pysam
+    from kineticscan import stripregen as SR, statemodel as SM
+    if min_passes is None:
+        min_passes = int(model.meta.get("min_passes", 3))
+    acc = NL.empty(model)
+    recs = n_mol = 0
+    fp = sm.fingerprint()
+
+    def flush(buf):
+        nonlocal n_mol
+        if not buf:
+            return
+        res = SM.strip_states(sm, [b["sa"] for b in buf], [SR._rng(fp, b["q"], b["name"], 0) for b in buf])
+        for b, (path, post) in zip(buf, res):
+            so, sa = b["so"], b["sa"]
+            kept, _ = SM.keep_mask(model, strip_law, so, sa, sm, post, tau, pad, gap)
+            cg = so["cg"] if protect_cg else np.zeros_like(so["cg"])
+            if protect_cg:
+                kept = SR._close_gaps(kept | ((cg | SR.dilate(cg, cg_extra)) & so["modelled"]), gap)
+            keep = so["modelled"] & ~so["censored"] & ~cg & ~kept
+            if not keep.any():
+                continue
+            z = sm.zscore(sa["key"], path.astype(np.int64), sa["r"], sa["v"])
+            zi = np.where(so["modelled"], z[:, 0], np.nan); zp = np.where(so["modelled"], z[:, 1], np.nan)
+            if standardize:
+                use = keep & np.isfinite(zi) & np.isfinite(zp)
+                if use.sum() < SR.MIN_MOMENT_N:
+                    continue
+                si, sp_ = zi[use].std(), zp[use].std()
+                if not (si > 0 and sp_ > 0):
+                    continue
+                zi = (zi - zi[use].mean()) / si
+                zp = (zp - zp[use].mean()) / sp_
+            o = dict(pos=np.arange(zi.size), ctx=so["ctx"], n=b["n"], censored=so["censored"])
+            NL.accumulate(acc, model, o, dict(z=zi, z_pw=zp, cg=cg), keep, half=b["half"])
+            n_mol += 1
+
+    buf = []
+    with pysam.AlignmentFile(bam, "rb", check_sq=False) as f:
+        for rec in f.fetch(until_eof=True):
+            if rec.is_secondary or rec.is_supplementary:
+                continue
+            recs += 1
+            if recs <= skip:
+                continue
+            if nmax and recs > skip + nmax:
+                break
+            half = (recs + 1) % 2
+            for name, ipd, pw, n, codes in SR._strands(rec):
+                if ipd is None or n < min_passes:
+                    continue
+                so = SR.strand_obs(model, codes, ipd, pw, n)
+                buf.append(dict(so=so, sa=SM.strand_arrays(model, so, codes), q=rec.query_name, name=name, n=n,
+                                half=half))
+            if len(buf) >= 2 * chunk:
+                flush(buf); buf = []
+        flush(buf)
+    acc["n_mol"] = np.array(n_mol)
+    return acc, recs
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -122,6 +189,10 @@ def main():
     w.add_argument("--gap", type=int, default=0)  # the strip default (DECISIONS #14)
     w.add_argument("--standardize-strands", action="store_true",
                    help="histogram per-strand standardized z (H4a-SP5 F5; needs --population stripped)")
+    w.add_argument("--state-model", default=None,
+                   help="with --population stripped --standardize-strands: the strip used this state model")
+    w.add_argument("--protect-cg", action="store_true", help="with --state-model: the strip kept the CG mask (arm A)")
+    w.add_argument("--cg-extra", type=int, default=2, help="with --protect-cg: as the strip's --cg-extra")
     w.add_argument("--expect-strata", action="store_true",
                    help="also histogram z by expected log1p frames (H4a-SP3 F3; needs --population stripped)")
     g = sub.add_parser("aggregate")
@@ -142,14 +213,26 @@ def main():
             sys.exit("--expect-strata is for the stripped-population regeneration law")
         if a.standardize_strands and (a.population != "stripped" or a.expect_strata):
             sys.exit("--standardize-strands needs --population stripped and no --expect-strata")
-        acc, seen = reads_acc(a.bam, model, a.skip_records, a.max_records, strip_law=strip_law, tau=a.tau,
-                              pad=a.pad, gap=a.gap, expect_strata=a.expect_strata,
-                              standardize=a.standardize_strands)
+        sm = None
+        if a.state_model:
+            from kineticscan import statemodel as SM
+            if not (a.population == "stripped" and a.standardize_strands):
+                sys.exit("--state-model needs --population stripped --standardize-strands")
+            sm = SM.StateModel.load(a.state_model)
+            acc, seen = reads_acc_state(a.bam, model, sm, a.skip_records, a.max_records, strip_law, a.tau, a.pad,
+                                        a.gap, protect_cg=a.protect_cg, cg_extra=a.cg_extra)
+        else:
+            acc, seen = reads_acc(a.bam, model, a.skip_records, a.max_records, strip_law=strip_law, tau=a.tau,
+                                  pad=a.pad, gap=a.gap, expect_strata=a.expect_strata,
+                                  standardize=a.standardize_strands)
         rng = f"records:{a.skip_records + 1}-{a.skip_records + a.max_records}"
         pop = dict(population=a.population, expect_strata=bool(a.expect_strata),
                    standardized=bool(a.standardize_strands))
         if strip_law is not None:
             pop.update(strip_law=os.path.abspath(a.strip_law), tau=a.tau, pad=a.pad, gap=a.gap)
+        if sm is not None:
+            pop.update(state_fingerprint=sm.fingerprint(), state_model=os.path.abspath(a.state_model),
+                       protect_cg=bool(a.protect_cg), cg_extra=a.cg_extra if a.protect_cg else 0)
         prov = S.provenance(a.bam, dict(region=rng, kind="reads", compatibility=compat, **pop,
                                         **M.model_provenance(model)))
         np.savez_compressed(a.out, **acc, provenance=json.dumps(prov, default=str))
@@ -205,6 +288,11 @@ def main():
                          gap=sp["gap"])
             if sp.get("expect_strata"):
                 final["fit_population"] += "; z stratified by expected log1p frames (H4a-SP3 F3)"
+            if len({p["params"].get("state_fingerprint") for _, p in tiles}) > 1:
+                sys.exit("manifest mixes tiles fitted for different state models")
+            if sp.get("state_fingerprint"):
+                final.update(state_fingerprint=sp["state_fingerprint"], protect_cg=sp["protect_cg"])
+                final["fit_population"] += "; z against each position's stored state (state model)"
             if sp.get("standardized"):
                 final["standardized"] = True
                 final["fit_population"] += "; per-strand standardized z (H4a-SP5 F5): a shape, needs a per-strand map"

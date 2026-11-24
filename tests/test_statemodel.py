@@ -1,4 +1,5 @@
 """Tests T1-T7 of Analysis/LongRead/KineticScan/Spec_StateModel_AllContexts.md (the all-context state model)."""
+import json
 import os
 import sys
 
@@ -284,3 +285,46 @@ def test_T6_strip_and_regenerate_with_a_state_model(setup):
     assert n_state > 0
     assert any(not np.array_equal(np.asarray(a.get_tag("fi")), np.asarray(c.get_tag("fi"))) for a, c in zip(ra, rc)
                if a.has_tag("fi"))
+
+
+def test_T6_default_recipe_with_states_f5_law_and_frame_matching(setup):
+    """The default regeneration recipe (F5 law fitted for this strip, frame matching x4) works on a state-model
+    strip; a law fitted without the state model is refused."""
+    import subprocess
+    from test_stripregen import _run, _recs, ROOT
+    model, tmp = setup["model"], setup["tmp"]
+    pre = str(tmp / "statemodel")
+    if not os.path.exists(pre + ".json"):
+        pytest.skip("needs test_T6_strip_and_regenerate_with_a_state_model first (same module)")
+    law = model.prefix + ".nulllaw.json"
+    st = str(tmp / "stripped_state_mom.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
+         "--state-model", pre)
+    tile = str(tmp / "f5state_chunk.npz")
+    _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model.prefix, "--max-records", "0",
+         "--out", tile, "--population", "stripped", "--strip-law", law, "--standardize-strands",
+         "--state-model", pre, "--allow-model-mismatch")
+    man = str(tmp / "f5state_tiles.txt"); open(man, "w").write(tile + "\n")
+    f5 = str(tmp / "f5state_law.json")
+    _run("fit_nulllaw.py", "aggregate", "--model", model.prefix, "--manifest", man, "--out", str(tmp / "f5state_fit"),
+         "--law-out", f5)
+    assert json.load(open(f5))["state_fingerprint"] == SM.StateModel.load(pre).fingerprint()
+    out = str(tmp / "regen_state_f5.bam")
+    _run("regenerate_kinetics.py", "--in", st, "--out", out, "--seed", "0", "--regen-law", f5,
+         "--match-strand-frames", "--frame-rounds", "4")
+    for o, s, r in zip(_recs(setup["bam"]), _recs(st), _recs(out)):
+        if s.has_tag("Xs"):
+            continue
+        keep = SR.decode_intervals(np.asarray(s.get_tag("Xf")), o.query_length)
+        assert np.array_equal(np.asarray(r.get_tag("fi"))[keep], np.asarray(o.get_tag("fi"))[keep])
+    plain = str(tmp / "f5plain_chunk.npz")
+    _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model.prefix, "--max-records", "0",
+         "--out", plain, "--population", "stripped", "--strip-law", law, "--standardize-strands",
+         "--allow-model-mismatch")
+    man2 = str(tmp / "f5plain_tiles.txt"); open(man2, "w").write(plain + "\n")
+    f5p = str(tmp / "f5plain_law.json")
+    _run("fit_nulllaw.py", "aggregate", "--model", model.prefix, "--manifest", man2, "--out", str(tmp / "f5plain_fit"),
+         "--law-out", f5p)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in", st, "--out",
+                        str(tmp / "x.bam"), "--regen-law", f5p, "--match-strand-frames"], capture_output=True, text=True)
+    assert r.returncode != 0 and "state model" in r.stderr
