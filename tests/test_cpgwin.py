@@ -112,3 +112,87 @@ def test_residuals_are_lossless_on_raw_frames():
     pred = rng.integers(-1, 65536, 5000)
     r = C.residuals(frames, pred, 900)
     assert r.dtype == np.uint16 and (C.unresidual(r, pred, 900) == frames).all()
+
+
+# --- M3b (CpGWindow_M3b_LocalSpeedRemoved.md) ---------------------------------------------------------------------
+def _speed_and_state(m, rng, speed_share=0.1, speed=1.0, state_share=0.5, shift=1.5):
+    """Windows with a planted local-speed state (all offsets slower, 1.45x variance) and an independent CpG-local
+    state (IPD up at offsets 0..+2)."""
+    sp = rng.random(m) < speed_share
+    st = rng.random(m) < state_share
+    sd = np.where(sp, np.sqrt(1.45), 1.0)[:, None, None]
+    r0 = rng.normal(size=(m, C.NK, 2)) * sd
+    r0[:, :, 0] += speed * sp[:, None]
+    core = [k - C.K_LO for k in (0, 1, 2)]
+    r0[:, core, 0] += shift * st[:, None]
+    d = dict(r0=r0, var=np.ones((m, C.NK, 2)), ok=np.ones((m, C.NK), bool), f=rng.integers(0, C.NF, m),
+             n=np.full(m, 5), p=np.arange(m))
+    return d, sp.astype(int), st.astype(int)
+
+
+def test_m3b_finds_the_cpg_local_state_where_m3_locks_onto_speed():
+    rng = np.random.default_rng(11)
+    d, sp, st = _speed_and_state(20000, rng)
+    m3 = C.posterior(d, C.fit_em(d, iters=40)) >= 0.5
+    # M3's split follows speed better than the planted CpG state
+    assert abs(np.corrcoef(m3, sp)[0, 1]) > abs(np.corrcoef(m3, st)[0, 1])
+    dd = C.demean(d)
+    assert dd["speed"].shape == (20000, 2)
+    prm = C.fit_em_k(dd, 2, iters=40)
+    post = C.posterior_k(dd, prm)[:, 1]
+    assert ((post >= 0.5).astype(int) == st).mean() > 0.85
+    assert abs(np.corrcoef(post >= 0.5, sp)[0, 1]) < 0.1
+    z = C.state_z_k(dd, prm, (post >= 0.5).astype(int))
+    assert z.shape == (20000, C.NK, 2)
+
+
+def test_m3b_k2_gains_nothing_held_out_without_a_state():
+    rng = np.random.default_rng(12)
+    dfit, _, _ = _speed_and_state(20000, rng, speed_share=0.0, state_share=0.0)
+    dte, _, _ = _speed_and_state(20000, rng, speed_share=0.0, state_share=0.0)
+    dfit, dte = C.demean(dfit), C.demean(dte)
+    l1 = C.heldout_ll(dte, C.fit_em_k(dfit, 1)); l2 = C.heldout_ll(dte, C.fit_em_k(dfit, 2))
+    assert l2 - l1 < 0.05
+    rng = np.random.default_rng(13)
+    dfit, _, _ = _speed_and_state(20000, rng); dte, _, _ = _speed_and_state(20000, rng)
+    dfit, dte = C.demean(dfit), C.demean(dte)
+    g = C.heldout_ll(dte, C.fit_em_k(dfit, 2)) - C.heldout_ll(dte, C.fit_em_k(dfit, 1))
+    assert g > 0.1                                                 # a real state: a clear held-out gain (0.16 here)
+
+
+def test_m3b_states_are_ordered_and_k3_runs():
+    rng = np.random.default_rng(14)
+    d, _, _ = _speed_and_state(10000, rng)
+    prm = C.fit_em_k(C.demean(d), 3, iters=20)
+    core = [k - C.K_LO for k in (0, 1, 2)]
+    s = prm["delta"][..., 0][:, core, :].mean(axis=(1, 2))
+    assert np.all(np.diff(s) >= 0) and prm["pi"].size == 3 and abs(prm["pi"].sum() - 1) < 1e-9
+    assert C.n_params(3) == 3 * C.NK * C.NF * 2 + C.NK * 2 + 2
+
+
+def test_gpc_centres_exclude_cpg_and_crowding():
+    rng = np.random.default_rng(15)
+    codes = rng.integers(0, 4, 20000).astype(np.int8)
+    g = C.gpc_centres(codes)
+    cg = C.cpg_starts(codes)
+    assert g.size > 0
+    assert all(codes[x] == 2 and codes[x + 1] == 1 for x in g)
+    assert all(np.abs(cg - x).min() > 25 for x in g)
+    allg = np.flatnonzero((codes[:-1] == 2) & (codes[1:] == 1))
+    assert all(np.sort(np.abs(allg - x))[1] > 22 for x in g)
+
+
+def test_forward_c_maps_reverse_strand_cpg_to_forward_c():
+    # forward read ...C G... at forward positions 5,6; the reverse strand (revcomp) reads C at L-1-6 = L-7, G at L-6
+    L = 20
+    fwd = np.array([0] * L); fwd[5], fwd[6] = 1, 2
+    rev = (3 - fwd)[::-1]
+    p_rev = C.cpg_starts(rev)
+    assert list(p_rev) == [L - 7]
+    assert int(C.forward_c("r", p_rev, L)[0]) == 5
+    assert int(C.forward_c("f", np.array([5]), L)[0]) == 5
+
+
+def test_auc():
+    assert C.auc(np.array([0.1, 0.2, 0.8, 0.9]), np.array([0, 0, 1, 1])) == 1.0
+    assert C.auc(np.array([0.5, 0.5]), np.array([0, 1])) == 0.5

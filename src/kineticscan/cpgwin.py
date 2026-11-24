@@ -147,9 +147,14 @@ CLIP = 4.0
 def window_data(model, so: Dict, codes: np.ndarray, iso: int = 22) -> Dict[str, np.ndarray]:
     """Isolated CpGs on one strand whose whole window p-12..p+13 is modelled: per CpG the window's offset-removed
     log kinetics minus the C->T baseline (r0), the baseline variance, validity (uncensored), flank class and p."""
-    L = codes.size
     p, isol = isolated_mask(codes, iso)
-    p = p[isol]
+    return window_data_at(model, so, codes, p[isol])
+
+
+def window_data_at(model, so: Dict, codes: np.ndarray, p: np.ndarray) -> Dict[str, np.ndarray]:
+    """window_data for given centres p (a dinucleotide at p, p+1): the M3 window, baseline and flank class."""
+    L = codes.size
+    p = np.asarray(p, np.int64)
     p = p[(p + K_LO >= 1) & (p + K_HI < L - 1)]
     if p.size:
         win = p[:, None] + np.arange(K_LO, K_HI + 1)[None, :]
@@ -257,3 +262,142 @@ def local_oe(codes: np.ndarray, p: np.ndarray, half: int = 500) -> Tuple[np.ndar
     nC, nG, nCG = cC[hi] - cC[lo], cG[hi] - cG[lo], cCG[hi - 1] - cCG[lo]
     oe = np.where((nC > 0) & (nG > 0), nCG * n / np.maximum(nC * nG, 1), np.nan)
     return oe, (nC + nG) / n
+
+
+# --- M3b: local speed removed, tied variance, K states (CpGWindow_M3b_LocalSpeedRemoved.md) ----------------------
+def gpc_centres(codes: np.ndarray, iso: int = 22, cg_excl: int = 25) -> np.ndarray:
+    """The specificity control's centres: GpC (G at p, C at p+1) with no other GpC start within +-iso and no CpG start
+    within +-cg_excl of p."""
+    g = np.flatnonzero((codes[:-1] == 2) & (codes[1:] == 1))
+    if g.size == 0:
+        return g
+    d = np.diff(g)
+    keep = (np.concatenate([[np.inf], d]) > iso) & (np.concatenate([d, [np.inf]]) > iso)
+    cg = cpg_starts(codes)
+    if cg.size:
+        j = np.searchsorted(cg, g)
+        lo = np.abs(g - cg[np.clip(j - 1, 0, cg.size - 1)]); hi = np.abs(cg[np.clip(j, 0, cg.size - 1)] - g)
+        keep &= np.minimum(lo, hi) > cg_excl
+    return g[keep]
+
+
+def forward_c(strand: str, p: np.ndarray, L: int) -> np.ndarray:
+    """The read-forward coordinate of the C of the CpG whose native-strand C is at p: p on the forward strand,
+    L - 2 - p on the reverse (the forward C pairs with the reverse strand's G at L-1-(p+1))."""
+    p = np.asarray(p)
+    return p if strand == "f" else L - 2 - p
+
+
+def demean(d: Dict) -> Dict:
+    """M3b change 1: subtract each window's own median residual per channel over its valid positions (the window's
+    local speed), stored as d['speed'] (m, 2)."""
+    ok = d["ok"]
+    rr = np.where(ok[:, :, None], d["r0"], np.nan)
+    with np.errstate(all="ignore"):
+        s = np.nanmedian(rr, axis=1) if rr.shape[0] else np.zeros((0, 2))
+    s = np.where(np.isfinite(s), s, 0.0)
+    out = dict(d)
+    out["r0"] = np.where(ok[:, :, None], d["r0"] - s[:, None, :], 0.0)
+    out["speed"] = s
+    return out
+
+
+def loglik_k(d: Dict, delta: np.ndarray, lam: np.ndarray) -> np.ndarray:
+    """(m, K) clipped log-likelihood per window and state; lam (NK, 2) is shared by the states (M3b change 2)."""
+    K = delta.shape[0]
+    v = d["var"] * lam[None, :, :]
+    out = np.zeros((d["r0"].shape[0], K))
+    for s in range(K):
+        mu = delta[s][:, d["f"], :].transpose(1, 0, 2)
+        z = np.clip((d["r0"] - mu) / np.sqrt(v), -CLIP, CLIP)
+        out[:, s] = ((-0.5 * (np.log(2 * np.pi * v) + z * z)) * d["ok"][:, :, None]).sum(axis=(1, 2))
+    return out
+
+
+def _mix(ll: np.ndarray, pi: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """(per-window log mixture likelihood, responsibilities)."""
+    a = ll + np.log(pi)[None, :]
+    mx = a.max(axis=1, keepdims=True)
+    e = np.exp(a - mx)
+    tot = e.sum(axis=1, keepdims=True)
+    return (mx + np.log(tot))[:, 0], e / tot
+
+
+def m_step_k(d: Dict, R: np.ndarray, lam_prev=None, delta_prev=None) -> Tuple[np.ndarray, np.ndarray]:
+    """Inverse-variance-weighted shift per state, offset and flank (M3b change 3); one tied lam per offset and
+    channel. Residuals are winsorized at CLIP SD of the previous fit, as in M3."""
+    K = R.shape[1]
+    delta = np.zeros((K, NK, NF, 2)); num_l = np.zeros((NK, 2)); den_l = np.zeros((NK, 2))
+    ok = d["ok"].astype(float)
+    for s in range(K):
+        wk = R[:, s][:, None] * ok
+        for j in range(2):
+            r = d["r0"][:, :, j]; var = d["var"][:, :, j]
+            if lam_prev is not None:
+                sd = np.sqrt(var * lam_prev[None, :, j]); mu0 = delta_prev[s][:, d["f"], j].T
+                r = mu0 + np.clip(r - mu0, -CLIP * sd, CLIP * sd)
+            wv = wk / var
+            num = np.zeros((NK, NF)); den = np.zeros((NK, NF)); cnt = np.zeros((NK, NF))
+            for k in range(NK):
+                num[k] = np.bincount(d["f"], wv[:, k] * r[:, k], NF)
+                den[k] = np.bincount(d["f"], wv[:, k], NF)
+                cnt[k] = np.bincount(d["f"], wk[:, k], NF)
+            tot = num.sum(axis=1, keepdims=True) / np.maximum(den.sum(axis=1, keepdims=True), 1e-12)
+            delta[s, :, :, j] = np.where(cnt > 20, num / np.maximum(den, 1e-12), tot)
+            res = r - delta[s][:, d["f"], j].T
+            num_l[:, j] += (wk * res ** 2 / var).sum(axis=0); den_l[:, j] += wk.sum(axis=0)
+    return delta, np.maximum(num_l / np.maximum(den_l, 1e-12), 1e-3)
+
+
+def fit_em_k(d: Dict, K: int, iters: int = 30, core=(0, 1, 2), tol: float = 1e-6) -> Dict:
+    """Unsupervised K-state fit with tied variance. Initialised by K quantile groups of the mean IPD residual at the
+    core offsets; states are returned in increasing order of their mean core IPD shift, so state K-1 is the
+    "methylated-like" one (a name only)."""
+    ci = [k - K_LO for k in core]
+    m = d["r0"].shape[0]
+    score = (d["r0"][:, ci, 0] * d["ok"][:, ci]).sum(axis=1) / np.maximum(d["ok"][:, ci].sum(axis=1), 1)
+    grp = np.searchsorted(np.quantile(score, np.arange(1, K) / K), score, side="right") if K > 1 else np.zeros(m, int)
+    R = np.eye(K)[grp]
+    delta, lam = m_step_k(d, R)
+    hist = []
+    for it in range(iters):
+        delta, lam = m_step_k(d, R, lam, delta)
+        pi = np.clip(R.mean(axis=0), 1e-4, None); pi = pi / pi.sum()
+        lmix, R = _mix(loglik_k(d, delta, lam), pi)
+        hist.append(float(lmix.sum()))
+        if it > 2 and abs(hist[-1] - hist[-2]) < tol * abs(hist[-2]):
+            break
+    order = np.argsort(delta[..., 0][:, ci, :].mean(axis=(1, 2)))
+    return dict(delta=delta[order].copy(), lam=lam, pi=pi[order].copy(), loglik=hist, iters=len(hist), K=K)
+
+
+def posterior_k(d: Dict, prm: Dict) -> np.ndarray:
+    return _mix(loglik_k(d, prm["delta"], prm["lam"]), prm["pi"])[1]
+
+
+def heldout_ll(d: Dict, prm: Dict) -> float:
+    """Mean clipped log mixture likelihood per window (the same clipping for every K, so K's compare)."""
+    return float(_mix(loglik_k(d, prm["delta"], prm["lam"]), prm["pi"])[0].mean())
+
+
+def n_params(K: int) -> int:
+    return K * NK * NF * 2 + NK * 2 + (K - 1)
+
+
+def state_z_k(d: Dict, prm: Dict, state: np.ndarray) -> np.ndarray:
+    """(m, NK, 2) z under each window's state (tied lam); NaN where not ok."""
+    mu = prm["delta"][state, :, d["f"], :]                            # (m, NK, 2)
+    z = (d["r0"] - mu) / np.sqrt(d["var"] * prm["lam"][None])
+    z[~d["ok"]] = np.nan
+    return z
+
+
+def auc(score: np.ndarray, label: np.ndarray) -> float:
+    """Mann-Whitney AUC of score for label True vs False (ties shared)."""
+    from scipy.stats import rankdata
+    label = np.asarray(label, bool)
+    n1, n0 = int(label.sum()), int((~label).sum())
+    if n1 == 0 or n0 == 0:
+        return float("nan")
+    r = rankdata(score)
+    return float((r[label].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
