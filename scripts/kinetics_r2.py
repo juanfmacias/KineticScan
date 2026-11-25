@@ -13,7 +13,8 @@ Positions counted: modelled (full context window in the read, all ACGT) and unce
 strands. Two scopes, reported separately:
   all     every such position;
   cpgwin  positions inside a coded CpG window (cpgpca: both strands, +-12 around a CG whose 100 values are all
-          complete), the only positions the CpG-window arms change.
+          complete), the only positions the CpG-window arms change;
+  outside every such position not in a coded CpG window.
 Each value is reported raw (log1p frames) and strand-centred (the strand's mean log-frame in that scope
 subtracted, which removes each molecule's overall speed).
 r^2 is the squared Pearson correlation over all pooled positions; also given: 1 - MSE/Var(original) (how much of
@@ -29,7 +30,7 @@ import pysam
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from kineticscan import cpgpca as CP, sitectx as S, sitemodel as M, stripregen as SR  # noqa: E402
 
-SCOPES = ("all", "cpgwin")
+SCOPES = ("all", "cpgwin", "outside")
 CHANNELS = ("ipd", "pw")
 MIN_READ = 50
 
@@ -76,7 +77,7 @@ def scope_masks(rec, model):
         k = np.full(L, -1, np.int64)
         k[s["modelled"]] = M.keys(s["ctx"][s["modelled"]], model.A, model.ch["ipd"]["offsets"])
         keys.append(k)
-    return [dict(all=base[j], cpgwin=base[j] & win[j]) for j in range(2)], keys
+    return [dict(all=base[j], cpgwin=base[j] & win[j], outside=base[j] & ~win[j]) for j in range(2)], keys
 
 
 class Acc:
