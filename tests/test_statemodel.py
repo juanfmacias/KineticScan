@@ -328,3 +328,21 @@ def test_T6_default_recipe_with_states_f5_law_and_frame_matching(setup):
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in", st, "--out",
                         str(tmp / "x.bam"), "--regen-law", f5p, "--match-strand-frames"], capture_output=True, text=True)
     assert r.returncode != 0 and "state model" in r.stderr
+
+
+def test_T6_protected_strip_stats_add_up(setup):
+    """Arm A bookkeeping: with --protect-cg, the kept count splits into its reasons with nothing double-counted
+    (kept_by_flag was negative before the fix: CG positions were subtracted as 'extra' and also counted in why_cg)."""
+    from test_stripregen import _run
+    model, tmp = setup["model"], setup["tmp"]
+    pre = str(tmp / "statemodel")
+    if not os.path.exists(pre + ".json"):
+        pytest.skip("needs test_T6_strip_and_regenerate_with_a_state_model first (same module)")
+    st = str(tmp / "stripped_state_protect.bam")
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
+         "--no-moments", "--state-model", pre, "--protect-cg")
+    s = json.load(open(st + ".strip.json"))["stats"]
+    parts = sum(s[k] for k in ("why_low_pass", "why_unmodelled", "why_cg", "why_capped", "kept_by_flag",
+                               "kept_by_cg_extra"))
+    assert s["why_cg"] > 0 and s["kept_by_cg_extra"] > 0
+    assert s["kept_by_flag"] >= 0 and parts == s["kept"]

@@ -312,7 +312,8 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
             keep, nflag = SMod.keep_mask(model, law, so, sd_["sa"], sm, sd_["post"], tau, pad, gap)
             if protect_cg:
                 k1 = _close_gaps(keep | ((so["cg"] | dilate(so["cg"], cg_extra)) & so["modelled"]), gap)
-                nextra = int((k1 & ~keep).sum())
+                # CG positions themselves count under why_cg (as in the default strip); the margin and gaps are extra
+                nextra = int((k1 & ~keep & ~so["cg"]).sum())
                 keep = k1
                 st["kept_by_cg_extra"] = st.get("kept_by_cg_extra", 0) + nextra
                 so = dict(so, tested=so["tested"] & ~so["cg"])  # the CG mask is kept whole, as today
