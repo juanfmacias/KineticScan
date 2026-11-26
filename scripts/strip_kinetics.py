@@ -9,6 +9,13 @@
   Xk/Xl. --protect-cg keeps the CG mask and --cg-extra on top (arm A). Records are processed in chunks so the
   state decoding is batched; output order is unchanged.
 
+  [--release DIR]  (Spec_Release_Verify.md) take the model, strip law and F5 law from a frozen release
+  (freeze_release.py) instead of --model/--nulllaw; the release's files are checked against its MANIFEST first.
+
+The @CO line records the sha256 of the model (.npz, .json), the strip law and the F5 law regeneration will use
+(found beside the strip law as regenerate_kinetics.py --regen-law auto does, or none), and regeneration refuses
+files that differ. Check a finished strip with verify_stripped.py before deleting its original.
+
   [--threads N]  model, decide and strip in N worker processes, each on a contiguous shard of whole record
   chunks; the shards are concatenated in order, so the output has the same records as one process.
 
@@ -22,7 +29,7 @@ import pysam
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, statemodel as SM  # noqa: E402
-from kineticscan import shard as SH  # noqa: E402
+from kineticscan import shard as SH, release as REL  # noqa: E402
 
 CHUNK = 128                                         # records per state-decoding chunk
 
@@ -52,7 +59,8 @@ def state_inputs(recs, drops, model, sm, min_passes):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inp", required=True); ap.add_argument("--out", required=True)
-    ap.add_argument("--model", required=True); ap.add_argument("--nulllaw", default=None)
+    ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
+    ap.add_argument("--release", default=None, help="frozen release directory (freeze_release.py)")
     for k, v in SR.DEFAULTS.items():
         if k == "min_passes":
             ap.add_argument("--min-passes", type=int, default=None,
@@ -79,6 +87,15 @@ def main():
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
     a = ap.parse_args()
+    release = None
+    if a.release:
+        if a.model or a.nulllaw:
+            sys.exit("--release gives the model and laws; do not also pass --model or --nulllaw")
+        release = REL.load_manifest(a.release)
+        REL.verify_release(release)
+        a.model, a.nulllaw, rel_regen_law = REL.release_paths(release)
+    elif not a.model:
+        sys.exit("--model (or --release) is required")
     if a.frame_moments is None:
         a.frame_moments = a.moments
     if a.frame_moments and not a.moments:
@@ -98,6 +115,14 @@ def main():
                  f"not {model.fingerprint}")
     law_path = a.nulllaw or a.model + ".nulllaw.json"
     law = NL.load(model, law_path)
+    # Spec_Release_Verify.md: pin the F5 law regeneration will use, and the sha256 of every file it opens
+    regen_law_path = rel_regen_law if release is not None else REL.find_f5_law(law_path, a.pad, a.gap)
+    if sm is not None:
+        regen_law_path = None                         # state-model strips name their law at regeneration
+    if regen_law_path is None and sm is None:
+        print(f"note: no F5 law beside {law_path} for pad {a.pad} gap {a.gap}; recorded regen_law=none",
+              file=sys.stderr)
+    checksums = REL.checksum_items(a.model, law_path, regen_law_path, release)
     rgs = S.bam_read_groups(a.inp)[0]
     compat = M.check_compatible(model, rgs, a.min_passes, a.allow_model_mismatch)
     prov = S.provenance(a.inp, dict(vars(a), compatibility=compat, **M.model_provenance(model)))
@@ -116,7 +141,8 @@ def main():
                         f"cg_extra={a.cg_extra if (sm is None or a.protect_cg) else 0}",   # absent pre-SP6: 0
                         "moments=" + ("frames" if a.frame_moments else "z" if a.moments else "none")]
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
-                           f"states={sm.S}"] if sm is not None else []))
+                           f"states={sm.S}"] if sm is not None else [])
+                       + checksums)
         hdr, removed = SR.strip_header(hdr, pg, co)
         indexed = sorted_ and b.has_index()
 

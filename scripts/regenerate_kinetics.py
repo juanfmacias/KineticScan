@@ -11,6 +11,12 @@ and the header gets a @PG line. Supplementary/secondary records get their primar
 through the SA tag; an indexed, coordinate-sorted input is needed for those). Writes REGEN.bam and
 REGEN.bam.regen.json.
 
+  [--release DIR]             (Spec_Release_Verify.md) open the model and laws from this frozen release
+                              (freeze_release.py), found by the sha256 the strip recorded; use it when the
+                              recorded paths are gone. Every file opened is checked against the strip's sha256
+                              (strips made before 2026-11-26 recorded none: .regen.json says so).
+  [--allow-checksum-mismatch] regenerate even if a file differs from the strip's (recorded in .regen.json).
+
   [--threads N]               regenerate in N worker processes on contiguous record shards; same output.
   [--latent ARLATENT.json --latent-mode uncond|cond]   (kineticscan.arlatent, H4a-AR)
 Correlated draws along each strand through a Gaussian copula: "uncond" draws the latent from its prior, "cond"
@@ -36,7 +42,7 @@ import pysam
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, statemodel as SM  # noqa: E402
-from kineticscan import shard as SH  # noqa: E402
+from kineticscan import shard as SH, release as REL  # noqa: E402
 
 
 def main():
@@ -46,6 +52,8 @@ def main():
     ap.add_argument("--threads", type=int, default=1,
                     help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--model", default=None); ap.add_argument("--nulllaw", default=None)
+    ap.add_argument("--release", default=None)
+    ap.add_argument("--allow-checksum-mismatch", action="store_true")
     ap.add_argument("--latent", default=None)
     ap.add_argument("--latent-mode", choices=("uncond", "cond"), default=None)
     ap.add_argument("--regen-law", default="auto", help="auto (F5 + frames x4, default) | strip | FILE")
@@ -79,7 +87,20 @@ def main():
         sp = SR.strip_params_from_header(hdr)
         if sp is None:
             sys.exit(f"{a.inp} has no kineticscan-strip @CO line: not a stripped BAM")
-        model = M.ExpectedModel(a.model or sp["model"], molpause=False)
+        release = REL.load_manifest(a.release) if a.release else None
+        try:
+            model_prefix, law_path, pinned_rl, locate_notes = REL.locate(sp, release, a.model, a.nulllaw)
+        except FileNotFoundError as e:
+            sys.exit(str(e))
+        for p_ in (model_prefix + ".npz", model_prefix + ".json", law_path):
+            if not os.path.exists(p_):
+                sys.exit(f"{p_} (named by this stripped BAM) does not exist; pass --release DIR with a frozen "
+                         "release holding it")
+        try:                                          # before loading: a changed .npz must not even be opened
+            REL.check(sp, model_prefix, law_path, None, a.allow_checksum_mismatch)
+        except REL.ChecksumMismatch as e:
+            sys.exit(str(e))
+        model = M.ExpectedModel(model_prefix, molpause=False)
         if model.fingerprint != sp["fingerprint"]:
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
         sm = None
@@ -88,7 +109,6 @@ def main():
             if sm.fingerprint() != sp["state_fingerprint"]:
                 sys.exit(f"state model {sm.fingerprint()} is not the one this file was stripped with "
                          f"({sp['state_fingerprint']})")
-        law_path = a.nulllaw or sp["nulllaw"]
         law = NL.load(model, law_path)
         if auto:
             if sp.get("moments", "frames") != "frames":
@@ -96,9 +116,11 @@ def main():
                          "pass --regen-law strip for draws from the strip's law")
             # DECISIONS #14: prefer the F5 law fitted at this strip's own pad/gap (LAW.stripped_u.padPgapG.json),
             # then the plain LAW.stripped_u.json; the tau/pad/gap check below refuses a mismatch either way.
-            stem = law_path[:-5] if law_path.endswith(".json") else law_path
-            cands = [f"{stem}.stripped_u.pad{int(sp['pad'])}gap{int(sp['gap'])}.json", f"{stem}.stripped_u.json"]
-            rl_path = next((c for c in cands if os.path.exists(c)), None)
+            # Spec_Release_Verify.md: a strip made since 2026-11-26 pins its F5 law in the @CO line
+            cands = REL.f5_law_candidates(law_path, sp["pad"], sp["gap"])
+            rl_path = pinned_rl if pinned_rl else REL.find_f5_law(law_path, sp["pad"], sp["gap"])
+            if pinned_rl and not os.path.exists(pinned_rl):
+                sys.exit(f"{pinned_rl} (the F5 law this BAM was stripped with) does not exist; pass --release DIR")
             if rl_path is None:
                 sys.exit(f"--regen-law auto: no F5 law at {' or '.join(cands)} (fit_nulllaw.py --population stripped "
                          "--standardize-strands); pass --regen-law FILE, or --regen-law strip for the pre-F5 draws")
@@ -121,8 +143,16 @@ def main():
                      f"{sp['state_fingerprint']} (fit_nulllaw.py reads --state-model)")
         if sm is None and regen_law.get("state_fingerprint"):
             sys.exit(f"{rl_path} was fitted for a state-model strip; this strip has no state model")
+        try:
+            checks = REL.check(sp, model_prefix, law_path, rl_path if auto else None, a.allow_checksum_mismatch)
+        except REL.ChecksumMismatch as e:
+            sys.exit(str(e))
+        checks["notes"] = locate_notes
+        if checks["status"] != "verified":
+            print(f"checksums: {checks['status']}", file=sys.stderr)
         sampler = NL.Sampler(regen_law)
-        prov = S.provenance(a.inp, dict(vars(a), regen_law_path=rl_path, strip_params=sp, **M.model_provenance(model),
+        prov = S.provenance(a.inp, dict(vars(a), regen_law_path=rl_path, strip_params=sp, checksums=checks,
+                                        model_prefix=model_prefix, nulllaw_path=law_path, **M.model_provenance(model),
                                         latent_params=latent["params"] if latent else None,
                                         latent_fit=latent.get("provenance") if latent else None))
         sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"

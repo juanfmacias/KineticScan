@@ -663,8 +663,11 @@ def _arr_code(v) -> str:
 
 
 def _copy_record(rec):
-    import pysam
-    return pysam.AlignedSegment.from_dict(rec.to_dict(), rec.header)
+    """An exact, independent copy. Until 2026-11-26 this went through to_dict/from_dict, which prints float tags
+    to 6 significant digits: a supplementary record's primary lost precision in Xm (offsets, frame moments), so
+    under frame matching its regenerated arrays could differ from the primary's own (Spec_Release_Verify.md §5)."""
+    import copy
+    return copy.copy(rec)
 
 
 # ---------------- header ----------------

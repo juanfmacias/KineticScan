@@ -195,7 +195,22 @@ scripts/strip_kinetics.py --in IN.bam --out STRIPPED.bam --model MODEL --nulllaw
 
 # regenerate (default: F5 law beside the strip law, frame matching, 4 rounds)
 scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0
+
+# deployment (Spec_Release_Verify.md): freeze the model and laws once, strip from the release, verify before
+# deleting an original; regenerate with --release when the recorded paths are gone
+scripts/freeze_release.py --model MODEL --strip-law MODEL.nulllaw_wr.json \
+    --regen-law MODEL.nulllaw_wr.stripped_u.pad10gap0.json --out RELEASE_DIR
+scripts/strip_kinetics.py --in IN.bam --out STRIPPED.bam --release RELEASE_DIR
+scripts/verify_stripped.py --orig IN.bam --stripped STRIPPED.bam     # exit 0 and safe_to_delete_original: true
+scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --release RELEASE_DIR
 ```
+- **Release of the default recipe:**
+  `/scratch/twlab/Juan/LongRead_Data/releases/kineticscan/revio_102-739-100_bc5.0_v2read1p_pad10gap0/`. It covers
+  binding kit 102-739-100, basecaller 5.0, ccs 7.0.0 only. Its files are read-only; a refit is a new directory.
+- **Checksums:** since 2026-11-26 the strip @CO line records the sha256 of the model `.npz` and `.json`, the strip
+  law and the F5 law, and pins the F5 law by path. Regeneration refuses a file that differs.
+  - The model fingerprint alone hashes only the `.json`.
+  - Older strips have no checksums. They regenerate as before, and `.regen.json` says "not recorded in this strip".
 - **Cost on the 100k test:** strip about 1 h 53 min and regenerate about 4 h 43 min per seed, each as a single-threaded job with 2 CPUs
   and 24 GB.
   Neither has been optimised.
@@ -226,8 +241,11 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0
 | `src/kineticscan/arlatent.py` | correlated draws (H4a-AR; optional, not default) |
 | `src/kineticscan/statemodel.py` | **experimental** all-context state model (`--state-model`, `--protect-cg`); not the default (Juan 2026-11-26; Spec_StateModel_AllContexts.md §14) |
 | `scripts/strip_kinetics.py`, `scripts/regenerate_kinetics.py` | the two CLIs |
+| `src/kineticscan/release.py`, `scripts/freeze_release.py` | sha256 checksums in the strip @CO line, frozen model releases (Spec_Release_Verify.md) |
+| `scripts/verify_stripped.py` | the check before deleting an original: header, every record and kept value, files, a regeneration sample |
 | `scripts/fit_nulllaw.py` | law fitting: `reads` tiles and `aggregate` |
 | `tests/test_stripregen.py` | strip/regenerate tests on a synthetic aligned BAM, incl. `test_default_strip_and_regeneration_use_f5` |
+| `tests/test_release.py` | checksums, tampering, releases, verify pass and each kind of damage |
 
 Full suite: 180 tests (passed 2026-11-21, srun job 51677147). Run it on a compute node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
