@@ -167,7 +167,7 @@ def main():
                 o.write(rec)
 
         with pysam.AlignmentFile(a.inp, "rb", check_sq=False) as b, \
-                pysam.AlignmentFile(out_path, "wb", header=hdr) as o:
+                pysam.AlignmentFile(out_path, "wb", header=SR.header_object(hdr)) as o:
             if vo is not None:
                 b.seek(vo)
             buf, drops = [], []

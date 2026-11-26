@@ -254,3 +254,43 @@ def test_old_strip_without_checksums_regenerates_and_says_so(setup, rel, tmp_pat
     r = _py("verify_stripped.py", "--orig", setup["bam"], "--stripped", old, "--regen-records", "5")
     js = json.load(open(old + ".verify.json"))
     assert r.returncode == 1 and "FAIL_files" in js["counts"] and js["counts"]["strands_kept_exact"] > 0
+
+
+def test_pacbio_read_group_fields_survive_strip_and_regeneration(setup, rel, tmp_path):
+    """Spec_Release_Verify.md §6: PacBio @RG lines carry fields outside the SAM spec (CM, the chemistry). pysam's
+    header from_dict dropped them; the stripped file must keep every field, and the regenerated @RG line must equal
+    the original's."""
+    rg = ("@RG\tID:rg1\tPL:PACBIO\tDS:READTYPE=CCS;Ipd:Frames=ip;PulseWidth:Frames=pw;BINDINGKIT=102-739-100;"
+          "FRAMERATEHZ=100.000000\tLB:lib\tPU:m1\tSM:s1\tPM:REVIO\tCM:R/P1-C1/5.0-25M\tBC:ACGT")
+    hdr = pysam.AlignmentHeader.from_text("@HD\tVN:1.6\tSO:unknown\n" + rg + "\n")
+    comp = str.maketrans("ACGT", "TGCA")
+    path = str(tmp_path / "pb.bam")
+    with pysam.AlignmentFile(path, "wb", header=hdr) as o:
+        for r in _recs(setup["bam0"])[:30]:
+            u = pysam.AlignedSegment(hdr)
+            u.query_name = r.query_name; u.flag = 4
+            u.query_sequence = r.query_sequence if not r.is_reverse else r.query_sequence.translate(comp)[::-1]
+            u.query_qualities = pysam.qualitystring_to_array("I" * len(u.query_sequence))
+            for t in SR.KIN + ("fn", "rn"):
+                u.set_tag(t, r.get_tag(t))
+            u.set_tag("RG", "rg1")
+            o.write(u)
+    st, rg_out = str(tmp_path / "pb.stripped.bam"), str(tmp_path / "pb.regen.bam")
+    _run("strip_kinetics.py", "--in", path, "--out", st, "--model", rel["prefix"], "--nulllaw", rel["law"],
+         "--allow-model-mismatch")
+    _run("regenerate_kinetics.py", "--in", st, "--out", rg_out)
+
+    def rgline(p):
+        with pysam.AlignmentFile(p, check_sq=False) as b:
+            return [x for x in str(b.header).splitlines() if x.startswith("@RG")][0]
+
+    assert "CM:R/P1-C1/5.0-25M" in rgline(st) and "PM:REVIO" in rgline(st) and "Ipd:" not in rgline(st)
+    assert rgline(rg_out) == rg
+    r = _py("verify_stripped.py", "--orig", path, "--stripped", st, "--regen-records", "5")
+    assert r.returncode == 0, r.stdout[-2000:]
+
+
+def test_header_text_keeps_every_field_in_order():
+    txt = "@HD\tVN:1.6\tSO:unknown\n@SQ\tSN:c\tLN:10\tM5:abc\n@RG\tID:a\tPL:PACBIO\tDS:x=1\tCM:R/P1\n@PG\tID:p\tPN:q\n@CO\thi\n"
+    h = pysam.AlignmentHeader.from_text(txt)
+    assert SR.header_text(h.to_dict()) == txt

@@ -671,6 +671,28 @@ def _copy_record(rec):
 
 
 # ---------------- header ----------------
+def header_text(hdr: Dict) -> str:
+    """SAM header text for a header dict, keeping every field in the order AlignmentHeader.to_dict gave it.
+    pysam's AlignmentHeader.from_dict drops fields outside the SAM spec and reorders the rest: until 2026-11-26
+    every stripped and regenerated BAM lost PacBio's @RG CM (e.g. CM:R/P1-C1/5.0-25M, the chemistry) that way
+    (Spec_Release_Verify.md §6). Open outputs with pysam.AlignmentHeader.from_text(header_text(hdr))."""
+    lines = []
+    order = ["HD", "SQ", "RG", "PG"] + [k for k in hdr if k not in ("HD", "SQ", "RG", "PG", "CO")]
+    for typ in order:
+        v = hdr.get(typ)
+        if v is None:
+            continue
+        for d in ([v] if isinstance(v, dict) else v):
+            lines.append("@" + typ + "".join(f"\t{k}:{x}" for k, x in d.items()))
+    lines += ["@CO\t" + c for c in hdr.get("CO", [])]
+    return "\n".join(lines) + "\n"
+
+
+def header_object(hdr: Dict):
+    import pysam
+    return pysam.AlignmentHeader.from_text(header_text(hdr))
+
+
 def strip_header(hdr: Dict, pg: Dict, co: str) -> Tuple[Dict, Dict]:
     """New header dict with kinetics items removed from every @RG DS, a @PG line and a @CO line.
     Returns (header, removed) where removed maps RG ID -> the DS items taken out (restored on regeneration)."""
