@@ -80,15 +80,60 @@ def scope_masks(rec, model):
     return [dict(all=base[j], cpgwin=base[j] & win[j], outside=base[j] & ~win[j]) for j in range(2)], keys
 
 
+DMAX = 2000            # frame-difference histogram: -DMAX..DMAX, the ends hold everything beyond
+LSTEP, LMAX = 0.05, 120  # log-difference and log-value histograms: bins of 0.05 in log1p(frames)
+
+
 class Acc:
-    """pooled sums for r^2 between x and y, raw and centred, plus per-read r^2"""
+    """pooled sums for r^2 between x and y, raw and centred, plus per-read r^2, plus histograms of the
+    differences (frames, and log1p(frames)) and of both sides' values"""
 
     def __init__(self):
         self.s = defaultdict(lambda: np.zeros(6))      # (centred) -> n, sx, sy, sxx, syy, sxy
         self.per_read = defaultdict(list)
+        self.h = dict(dframes=np.zeros(2 * DMAX + 1, np.int64), dlog=np.zeros(2 * LMAX + 1, np.int64),
+                      vx=np.zeros(5 * LMAX + 1, np.int64), vy=np.zeros(5 * LMAX + 1, np.int64))
+
+    def hist(self, x, y):
+        """x, y: log1p(frames); frames are integers, so expm1 recovers them exactly after rounding"""
+        df = np.rint(np.expm1(y)).astype(np.int64) - np.rint(np.expm1(x)).astype(np.int64)
+        self.h["dframes"] += np.bincount(np.clip(df, -DMAX, DMAX) + DMAX, minlength=2 * DMAX + 1)
+        dl = np.clip(np.rint((y - x) / LSTEP).astype(np.int64), -LMAX, LMAX) + LMAX
+        self.h["dlog"] += np.bincount(dl, minlength=2 * LMAX + 1)
+        for k, v in (("vx", x), ("vy", y)):
+            self.h[k] += np.bincount(np.clip(np.rint(v / LSTEP).astype(np.int64), 0, 5 * LMAX),
+                                     minlength=5 * LMAX + 1)
+
+    def hist_rows(self):
+        """(kind, bin value, count) for every non-empty bin; dframes in frames, the others in log1p(frames)"""
+        out = []
+        for k, h in self.h.items():
+            off, step = (DMAX, 1) if k == "dframes" else ((LMAX, LSTEP) if k == "dlog" else (0, LSTEP))
+            out += [(k, round((j - off) * step, 4), int(h[j])) for j in np.flatnonzero(h)]
+        return out
+
+    def hist_summary(self):
+        h = self.h["dframes"]
+        n = h.sum()
+        if n == 0:
+            return {}
+        a = np.bincount(np.abs(np.arange(-DMAX, DMAX + 1)), weights=h, minlength=DMAX + 1)
+        cum = np.cumsum(a) / n
+        out = dict(share_identical=float(h[DMAX] / n))
+        for t in (0.5, 0.9, 0.99):
+            out[f"absdiff_frames_q{int(t * 100)}"] = int(np.searchsorted(cum, t - 1e-12))
+        vx = self.h["vx"]
+        cv = np.cumsum(vx) / vx.sum()
+        out["orig_frames_median"] = float(np.expm1(np.searchsorted(cv, 0.5) * LSTEP))
+        hl = self.h["dlog"]
+        cl = np.cumsum(hl) / hl.sum()
+        for t, nm in ((0.25, "q25"), (0.75, "q75")):
+            out[f"dlog_{nm}"] = float((np.searchsorted(cl, t) - LMAX) * LSTEP)
+        return out
 
     def add(self, x, y, read_level=True, xc=None, yc=None):
         """xc, yc: the strand-centred values (default: x and y centred as a whole)"""
+        self.hist(x, y)
         if xc is None:
             xc, yc = x - x.mean(), y - y.mean()
         for cen in (False, True):
@@ -110,6 +155,7 @@ class Acc:
             out[f"{tag}_r"] = float(cxy / np.sqrt(vx * vy)) if vx > 0 and vy > 0 else float("nan")
             out[f"{tag}_1_minus_mse_over_var"] = float(1 - mse / vx) if vx > 0 else float("nan")
             out["n"] = int(n)
+        out.update(self.hist_summary())
         pr = np.array(self.per_read[False])
         if pr.size:
             out.update(read_r2_q25=float(np.quantile(pr, .25)), read_r2_median=float(np.median(pr)),
@@ -147,7 +193,8 @@ def cmd_pairs(a):
                         acc[(sc, ch, f"{x_}_vs_{y_}")].add(xs, ys, xc=cx, yc=cy)
     rows = [dict(label=a.label, scope=sc, channel=ch, comparison=cmp_, **acc[(sc, ch, cmp_)].result())
             for (sc, ch, cmp_) in sorted(acc)]
-    write(a, rows, dict(records=nrec, files=files))
+    hrows = [(a.label, sc, ch, cmp_) + r for (sc, ch, cmp_) in sorted(acc) for r in acc[(sc, ch, cmp_)].hist_rows()]
+    write(a, rows, dict(records=nrec, files=files), hrows)
 
 
 def cmd_across(a):
@@ -173,7 +220,7 @@ def cmd_across(a):
                 b["key"].append(keys[j][m][take]); b["read"].append(np.full(take.sum(), ri))
                 b["ipd"].append(vi[take]); b["pw"].append(vp[take])
                 b["ipd_c"].append((vi - vi.mean())[take]); b["pw_c"].append((vp - vp.mean())[take])
-    rows = []
+    rows, hrows = [], []
     for sc in SCOPES:
         b = {k: np.concatenate(v) for k, v in buf[sc].items()}
         o = np.lexsort((rng.random(b["key"].size), b["key"]))       # grouped by context, random within
@@ -192,12 +239,17 @@ def cmd_across(a):
                              raw_1_minus_mse_over_var=r_raw.get("raw_1_minus_mse_over_var"),
                              centred_r2=r_c.get("raw_r2"), centred_r=r_c.get("raw_r"),
                              centred_1_minus_mse_over_var=r_c.get("raw_1_minus_mse_over_var"),
-                             contexts=int(np.unique(k[i]).size)))
+                             contexts=int(np.unique(k[i]).size), **ac.hist_summary()))
+            hrows += [("across_reads", sc, ch, "read_vs_other_read_same_context") + r for r in ac.hist_rows()]
     write(a, rows, dict(records=nrec, sample=a.sample, seed=a.seed,
-                        context="site model IPD cell, offsets " + str(model.ch["ipd"]["offsets"])))
+                        context="site model IPD cell, offsets " + str(model.ch["ipd"]["offsets"])), hrows)
 
 
-def write(a, rows, extra):
+def write(a, rows, extra, hrows=()):
+    with open(a.out + ".hist.tsv", "w") as fh:
+        fh.write("label\tscope\tchannel\tcomparison\tkind\tvalue\tn\n")
+        for r in hrows:
+            fh.write("\t".join(map(str, r)) + "\n")
     cols = list(dict.fromkeys(c for r in rows for c in r))
     with open(a.out + ".tsv", "w") as fh:
         fh.write("\t".join(cols) + "\n")
