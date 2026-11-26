@@ -224,6 +224,7 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0
 | `src/kineticscan/nulllaw.py` | two-sided null law: fit, load, Sampler (incl. the standardized F5 form) |
 | `src/kineticscan/sitemodel.py` | the read-context expectation model |
 | `src/kineticscan/arlatent.py` | correlated draws (H4a-AR; optional, not default) |
+| `src/kineticscan/statemodel.py` | **experimental** all-context state model (`--state-model`, `--protect-cg`); not the default (Juan 2026-11-26; Spec_StateModel_AllContexts.md §14) |
 | `scripts/strip_kinetics.py`, `scripts/regenerate_kinetics.py` | the two CLIs |
 | `scripts/fit_nulllaw.py` | law fitting: `reads` tiles and `aggregate` |
 | `tests/test_stripregen.py` | strip/regenerate tests on a synthetic aligned BAM, incl. `test_default_strip_and_regeneration_use_f5` |
