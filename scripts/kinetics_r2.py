@@ -12,9 +12,10 @@
 Positions counted: modelled (full context window in the read, all ACGT) and uncensored in the original, on both
 strands. Two scopes, reported separately:
   all     every such position;
-  cpgwin  positions inside a coded CpG window (cpgpca: both strands, +-12 around a CG whose 100 values are all
-          complete), the only positions the CpG-window arms change;
-  outside every such position not in a coded CpG window.
+  cpgwin  C-11..C+12 (each strand, own coordinates) of every complete CpG window (cpgpca: both strands, +-12
+          around a CG whose 100 values are all complete). That is exactly the zone today's default keeps for a CpG.
+          The CpG-window arms rewrite C-12..C+12, so their C-12 position falls under "outside";
+  outside every such position not in cpgwin.
 Each value is reported raw (log1p frames) and strand-centred (the strand's mean log-frame in that scope
 subtracted, which removes each molecule's overall speed).
 r^2 is the squared Pearson correlation over all pooled positions; also given: 1 - MSE/Var(original) (how much of
@@ -31,6 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from kineticscan import cpgpca as CP, sitectx as S, sitemodel as M, stripregen as SR  # noqa: E402
 
 SCOPES = ("all", "cpgwin", "outside")
+W_LO, W_HI = 11, 12        # cpgwin: C-11..C+12 of each complete CpG window, what the default's CG keep zone covers
 CHANNELS = ("ipd", "pw")
 MIN_READ = 50
 
@@ -69,9 +71,14 @@ def scope_masks(rec, model):
     if p.size:
         _, ok = CP.windows(so[0], so[1], p, L)
         p = p[ok]
-        if p.size:
-            win[0][CP.owners(p, L) >= 0] = True
-            win[1][CP.owners(L - 2 - p, L) >= 0] = True
+        # C-11..C+12 on each strand (own coordinates): exactly what today's default keeps for a CpG (the
+        # +-A context contains the CG, i.e. C-9..C+10, widened by cg_extra 2). Until 2026-11-25 this was C-12..C+12,
+        # one base wider than the default keeps, which put regenerated C-12 positions "inside".
+        offs = np.arange(-W_LO, W_HI + 1)
+        for j, c in enumerate((p, L - 2 - p)):
+            if c.size:
+                idx = (c[:, None] + offs).ravel()
+                win[j][idx[(idx >= 0) & (idx < L)]] = True
     keys = []
     for s in so:
         k = np.full(L, -1, np.int64)
