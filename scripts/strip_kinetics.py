@@ -131,8 +131,9 @@ def main():
         hdr = b.header.to_dict()
         sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"
         pg = dict(ID=f"kineticscan-strip.{len(hdr.get('PG', []))}", PN="kineticscan-strip",
-                  VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
-        co = "\t".join(["kineticscan-strip", f"model={os.path.abspath(a.model)}",
+                  VN=f"{prov['kineticscan_version']}+{prov['kineticscan_commit'][:12]}", CL=" ".join(sys.argv))
+        co = "\t".join(["kineticscan-strip", f"ks_version={prov['kineticscan_version']}", f"format={SR.FORMAT}",
+                        f"model={os.path.abspath(a.model)}",
                         f"fingerprint={model.fingerprint}", f"context={model.context}",
                         f"nulllaw={os.path.abspath(law_path)}", f"tau={a.tau}", f"pad={a.pad}", f"gap={a.gap}",
                         f"min_passes={a.min_passes}",

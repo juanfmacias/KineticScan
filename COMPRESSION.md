@@ -179,7 +179,24 @@ Options:
 - flip direction and distance from the nearest regenerated base (`mmml_direction.py`, `mmml_by_strip_distance.py`).
 
 ## 4. Commands
-Run from `KineticScan/` with `.venv/bin/python`. Heavy steps go through sbatch, never the login node.
+**To compress or restore a whole BAM, use `ks-deploy` from the frozen code release** (Spec_Release_Wrapper.md).
+Each command submits one sbatch job on cpu_E52650 (8 CPUs, 32 GB; override with `KS_CPUS`, `KS_MEM`,
+`KS_CONSTRAINT`):
+```bash
+K=/scratch/twlab/Juan/LongRead_Data/releases/kineticscan/code/kineticscan-v1.0.0
+$K/ks-deploy strip IN.bam OUTDIR             # OUTDIR/IN.stripped.bam, verified; last log line SAFE TO DELETE ORIGINAL: yes|no
+$K/ks-deploy regenerate OUTDIR/IN.stripped.bam OUTDIR --seed 0      # OUTDIR/IN.regen_s0.bam, checked
+```
+- **Strip:** picks the model release that matches the input's chemistry, strips, runs `verify_stripped.py`, and
+  writes `OUTDIR/IN.deploy.json`. That run record holds the code tag and commit, packages, model release, the
+  input's chemistry and programs, the job and node, and each step's time and memory.
+- **Regenerate:** finds the strip's model release, regenerates with the default recipe, checks the output against
+  the stripped file, and writes `NAME.regen_sS.deploy.json`.
+- **Refusals:** both refuse to run from a development checkout (unless `--allow-dev`, which never reports "safe to
+  delete"), with package versions other than the pins, or onto an existing output. Neither deletes anything.
+
+The steps the wrappers run, and the fitting steps, are below. Run them from `KineticScan/` with `.venv/bin/python`.
+Heavy steps go through sbatch, never the login node.
 ```bash
 # once per model: the strip law (whole reads; 10 tiles), then the F5 regeneration law beside it
 sbatch --array=1-10 scripts/fit_nulllaw_reads.array.sbatch RAW.bam MODEL 300000 30000 OUT_wr
@@ -226,7 +243,8 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
   - the model fingerprint, its training BAM and commit;
   - the laws used;
   - every parameter;
-  - the KineticScan commit and whether the tree was dirty;
+  - the KineticScan version, tag and commit, whether it ran from a frozen code release or a checkout, and whether
+    the code was modified (since 2026-11-28; before that, the commit and the dirty flag only);
   - the SLURM job id and host.
 - **Jasmine outputs** sit in `jasmine_j26.1.3/` directories named by version.
 - **The default (gap 0) files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/padgap/pg10_0/`.
@@ -246,6 +264,9 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
 | `scripts/fit_nulllaw.py` | law fitting: `reads` tiles and `aggregate` |
 | `tests/test_stripregen.py` | strip/regenerate tests on a synthetic aligned BAM, incl. `test_default_strip_and_regeneration_use_f5` |
 | `tests/test_release.py` | checksums, tampering, releases, verify pass and each kind of damage |
+| `ks-deploy`, `scripts/deploy_strip.py`, `scripts/deploy_regenerate.py` | whole-BAM wrappers: checks, strip + verify, regenerate + check, run record (Spec_Release_Wrapper.md) |
+| `src/kineticscan/deploy.py`, `scripts/freeze_code_release.py` | frozen code releases (`CODE_RELEASE.json`), package pins, model-release choice by chemistry, regenerated-output check |
+| `tests/test_deploy.py` | code release export and tamper detection, release choice, wrappers run from a frozen release, refusals |
 
 Full suite: 180 tests (passed 2026-11-21, srun job 51677147). Run it on a compute node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.

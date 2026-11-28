@@ -157,7 +157,7 @@ def main():
                                         latent_fit=latent.get("provenance") if latent else None))
         sorted_ = hdr.get("HD", {}).get("SO") == "coordinate"
         pg = dict(ID=f"kineticscan-regenerate.{len(hdr.get('PG', []))}", PN="kineticscan-regenerate",
-                  VN=prov["kineticscan_commit"][:12], CL=" ".join(sys.argv))
+                  VN=f"{prov['kineticscan_version']}+{prov['kineticscan_commit'][:12]}", CL=" ".join(sys.argv))
         hdr = SR.regen_header(hdr, pg)
 
     def regen_range(vo, nmax, out_path):

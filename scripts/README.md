@@ -34,6 +34,11 @@ Pipeline. Defaults as of 2026-11-18: keep ±12 around CpGs, strip moments on, F5
 | `fit_nulllaw.py` | `fit_nulllaw.array.sbatch` (reference regions), `fit_nulllaw_reads.array.sbatch` (whole unaligned reads) | two-sided IPD/PW null law; `reads --population stripped [--standardize-strands]` fits the regeneration law (F1 / F5); `aggregate` merges tiles | `<model>.nulllaw_wr.json` (strip law), `….stripped_u.json` (F5) |
 | `strip_kinetics.py` | `strip_size_unaligned.sbatch`, `roundtrip_t1t4.sbatch`, `h4a_sp_strip.sbatch` (pins `--cg-extra 0`) | removes fi/ri/fp/rp; keeps unexplained / CG ±12 / capped intervals in Xf/Xr/Xi/Xj/Xp/Xq, per-strand moments in Xm | `STRIPPED.bam`, `.strip.json` |
 | `regenerate_kinetics.py` | `h4a_sp_regen.sbatch`, `h4a_ar_regen.sbatch` | restores full arrays: kept values exact, the rest drawn (default `--regen-law auto`: F5 + frames ×4; `strip`: the old draws) | `REGEN.bam`, `.regen.json` |
+| `deploy_strip.py` | `../ks-deploy strip` | whole-BAM strip for deployment: checks, strip from the model release chosen by chemistry, verify, run record (Spec_Release_Wrapper.md) | `NAME.stripped.bam`, `.verify.json`, `NAME.deploy.json` |
+| `deploy_regenerate.py` | `../ks-deploy regenerate` | whole-BAM regeneration for deployment: checks, regenerate, output check, run record | `NAME.regen_sS.bam`, `.deploy.json` |
+| `freeze_release.py` | none (`srun`) | read-only model release: model + both laws + MANIFEST.json | release directory |
+| `freeze_code_release.py` | none (`srun`) | read-only code release from an annotated tag: `git archive` + CODE_RELEASE.json | code release directory |
+| `verify_stripped.py` | used by `deploy_strip.py` | the check before deleting an original | `.verify.json`; exit 1 on any failure |
 | `check_supplementary_kinetics.py` | none (`--wrap`) | are supplementary records' kinetics copies of the primary's? | `.json`; exit 1 if not |
 | `fit_arlatent.py` | none (`--wrap`) | correlated-draw latent from an ACF (H4a-AR; not in the default recipe) | `ARLATENT.json` |
 | `transfer_check.py` | none (`--wrap`) | does a read-context model and law describe another library? (H1) | `.json`, TSVs |

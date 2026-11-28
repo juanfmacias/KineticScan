@@ -42,6 +42,7 @@ import numpy as np
 from . import codec, molscore as MS, nulllaw as NL, sitectx as S, sitemodel as M
 
 KIN = ("fi", "ri", "fp", "rp")
+FORMAT = 1   # stripped-file layout; kineticscan major version (Spec_Release_Wrapper.md §2.1)
 STRIP_TAGS = ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xm", "Xs", "Xk", "Xl")
 _COMP = np.array([3, 2, 1, 0] + [255] * 252, np.uint8)
 DEFAULTS = dict(tau=1e-3, pad=10, gap=0, min_passes=3)

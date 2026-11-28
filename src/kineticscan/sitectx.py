@@ -370,21 +370,68 @@ def bam_read_groups(bam_path: str):
     return rg, [{"ID": p.get("ID"), "PN": p.get("PN"), "VN": p.get("VN")} for p in h.get("PG", [])]
 
 
+CODE_RELEASE = "CODE_RELEASE.json"
+
+
+def _file_sha256(path: str) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for blk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
+def code_identity(root: Optional[str] = None) -> Dict:
+    """Which KineticScan code is running (Spec_Release_Wrapper.md §2.2, 2026-11-28).
+
+    A frozen code release (freeze_code_release.py) holds CODE_RELEASE.json with its tag, commit and the sha256 of
+    every exported file; it is dirty if a listed file changed or went missing, or a file not listed was added
+    (byte-code caches aside). A repository checkout uses git: dirty if `git status` lists anything under the tree,
+    tag = a kineticscan-v* tag pointing at HEAD."""
+    from . import __version__
+    root = root or provenance_scope()
+    p = os.path.join(root, CODE_RELEASE)
+    if os.path.exists(p):
+        with open(p) as fh:
+            cr = json.load(fh)
+        changed = sorted(f for f, h in cr["files"].items()
+                         if not os.path.exists(os.path.join(root, f)) or _file_sha256(os.path.join(root, f)) != h)
+        listed = set(cr["files"]) | {CODE_RELEASE}
+        extra = []
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            for f in files:
+                rel = os.path.relpath(os.path.join(d, f), root)
+                if rel not in listed and not f.endswith(".pyc"):
+                    extra.append(rel)
+        st = changed + sorted(extra)
+        return dict(kind="frozen release", root=root, commit=cr["commit"], tag=cr["tag"], version=cr["version"],
+                    dirty=bool(st), dirty_files=st[:50], python=cr.get("python"),
+                    package_pins=cr.get("package_pins"), source_version=__version__)
+    try:
+        commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"],
+                                capture_output=True, text=True).stdout.strip() or "unknown"
+        st = subprocess.run(["git", "-C", root, "status", "--porcelain", "--", "."],
+                            capture_output=True, text=True).stdout.splitlines()
+        tags = subprocess.run(["git", "-C", root, "tag", "--points-at", "HEAD", "--list", "kineticscan-v*"],
+                              capture_output=True, text=True).stdout.split()
+        dirty, files = bool(st), [s[3:] for s in st]
+    except OSError:
+        commit, dirty, files, tags = "unknown", True, [], []
+    return dict(kind="repository", root=root, commit=commit, tag=tags[-1] if tags else None, version=__version__,
+                dirty=dirty, dirty_files=files[:50])
+
+
 def provenance(bam_path: Optional[str], params: Dict) -> Dict:
     """bam_path may be None for outputs made from the reference alone."""
     rg, pg = bam_read_groups(bam_path) if bam_path else ([], [])
-    root = provenance_scope()
-    try:
-        commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"],
-                                capture_output=True, text=True).stdout.strip()
-        st = subprocess.run(["git", "-C", root, "status", "--porcelain", "--", "."],
-                            capture_output=True, text=True).stdout.splitlines()
-        dirty = bool(st)
-    except OSError:
-        commit, dirty, st = "unknown", True, []
+    ci = code_identity()
     return {"bam": os.path.abspath(bam_path) if bam_path else None, "read_groups": rg, "programs": pg,
-            "kineticscan_commit": commit, "kineticscan_dirty": dirty,
-            "kineticscan_dirty_files": [s[3:] for s in st][:50],
+            "kineticscan_commit": ci["commit"], "kineticscan_dirty": ci["dirty"],
+            "kineticscan_dirty_files": ci["dirty_files"],
+            "kineticscan_version": ci["version"], "kineticscan_tag": ci["tag"], "kineticscan_code": ci["kind"],
+            "kineticscan_root": ci["root"],
             "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
             "host": os.uname().nodename, "params": params}
 

@@ -141,3 +141,18 @@ from consensus-only data.
     refit. The regenerator refuses a law fitted at another gap.
   - **Scope:** tested on one sample (HG02486) with one model (HG01081 v2read1p).
 - **Follow-up, not run:** a one-sided pad for PW-slow flags (about −4 … +11).
+
+### 15. Deployment: frozen model and code releases, verify before delete, version 1.0.0 (Juan: "Yes, start now", 2026-11-26; "Release tag + wrapper", 2026-11-28)
+- **Model release:** strips record the sha256 of the model `.npz` and `.json`, the strip law and the F5 law, and pin
+  the F5 law. Regeneration refuses any file that differs (`--allow-checksum-mismatch` overrides, and is recorded).
+  Model and laws are frozen into read-only release directories with a `MANIFEST.json`; a refit is a new release,
+  never an edit (`Analysis/LongRead/KineticScan/Spec_Release_Verify.md`).
+- **Verify before delete:** an original BAM may be deleted only after `verify_stripped.py` reports
+  `safe_to_delete_original: true`. Strips made before 2026-11-26 fail it by design: they have no checksums, and
+  lack the @RG `CM` field that the old header writer dropped.
+- **Version:** `__version__` 1.0.0. The major number is the stripped-file format (`format=1` in the strip @CO line):
+  a later release must regenerate a 1.x file identically, or it is 2.0.
+- **Code release:** deployed runs use a `git archive` export of an annotated `kineticscan-v*` tag, frozen read-only
+  with `CODE_RELEASE.json`, run through `ks-deploy` (`Spec_Release_Wrapper.md`). The wrappers refuse a development
+  checkout (unless `--allow-dev`, which never reports "safe to delete"), package versions other than the
+  requirements.txt pins, and existing outputs. They delete nothing.
