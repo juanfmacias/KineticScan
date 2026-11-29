@@ -24,10 +24,10 @@ All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/Kine
 - **Size:** the stripped BAM is **0.371×** the original BAM (8.76 GB → 3.25 GB). The kept kinetics are **27.5%**
   of the original kinetics in BAM and **20.5%** in CRAM. A CRAM of the strip is 0.28× the original BAM, rewritten
   by the same samtools (2.35 of 8.43 GB). The old gap-50 default (SP6) was 0.443×, 35.8% and 26.9%.
-- **Jasmine 5mC calls survive the round trip.** Calls on regenerated kinetics differ from calls on the original at
-  **0.011%** of 19.4 M CpG calls (ML crossing 128). Two regenerations with different seeds differ from each
-  other at 0.011% too. Within this test, a regenerated file is as close to the original as two regenerations are
-  to each other.
+- **Jasmine 5mC survives the round trip.** 97.7% of per-read CpG likelihoods are identical, with mean |ΔML| 0.025
+  ML units. Per site (pb-CpG-tools, HG01081 chr20), the mean change is −0.005 points.
+  - The earlier measure, positions crossing ML 128, is withdrawn as a measure (Juan, 2026-11-25: ML is a
+    likelihood, not a call). On it, 0.011% of 19.4 M positions differ from the original, the same as seed vs seed.
 - **Kept values are exact.** Every kept position is restored byte for byte, as codec V1 or raw frames.
 - **Regeneration is deterministic** in (model fingerprint, read name, strand, seed).
 - **No reference is needed.** Context comes from the read's own sequence, so it works on unaligned and aligned
@@ -44,10 +44,13 @@ All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/Kine
 - **Other libraries, cells or chemistries.** The model and laws were fitted on HG01081 (Revio cell
   m84046_230707_205716_s4) and tested on HG02486 (same instrument run and chemistry). Nothing else has been tested.
 - **Whole cells.** The largest test is 100,000 reads.
-- **Perfect agreement.** A one-way loss remains: regenerated reads have 0.0053 percentage points fewer CpGs
-  called methylated (about 1,010 net calls of 19.4 M), at every distance from regenerated bases.
-  - It was 0.0035 pp at gap 50, and it grows with the share of the read that is regenerated.
-  - Its cause is untested.
+- **Perfect agreement.** Three losses are accepted; `README.md` ("Compressed files: what regeneration does not
+  give back") states them with their numbers:
+  - regenerated values are model draws: r² outside the CpG windows 0.16 IPD and 0.22 PW, the same as seed vs seed;
+  - a one-way 5mC shift of −0.0053 pp at ML ≥ 128 (Juan: "Accept the loss", 2026-11-22). It comes from the
+    regenerated values' per-strand distribution (`OneWay_Loss.md`); grid snapping, quantile maps and a stricter τ
+    do not fix it;
+  - Jasmine 5hmC is not reproduced: 28% of listed positions churn (Juan: "Keep the default", 2026-11-26).
 
 ## 2. How it works
 
@@ -272,8 +275,8 @@ Full suite: 180 tests (passed 2026-11-21, srun job 51677147). Run it on a comput
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
 
 ## 7. Open
-- The one-way 5mC loss (§1): −0.0053 pp at gap 0, −0.0035 pp at gap 50. It grows with the regenerated fraction and
-  may come from Jasmine using a read-level kinetics summary; not tested. It is now near the 0.006 pp bar.
+- The one-way 5mC loss (§1), accepted by Juan 2026-11-22: −0.0053 pp at gap 0, −0.0035 pp at gap 50. It follows the
+  regenerated values' per-strand distribution, not their order; the exact statistic Jasmine reads is not identified.
 - A one-sided pad for PW-slow flags (about −4 … +11; `PadGap_Sweep.md` stage 1a).
 - H4b: a chemistry-matched caller and ONT agreement.
 - Whole-cell runs, other libraries and chemistries (the validation-data plan: HPRC2 Revio, then SMaHT tissues).

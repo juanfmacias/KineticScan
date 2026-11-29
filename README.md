@@ -8,6 +8,68 @@
 >
 > `DECISIONS.md` holds the load-bearing choices.
 
+## Compressed files: what regeneration does not give back
+
+This section applies to files made by `ks-deploy strip` (release `kineticscan-v1.0.0`, the default recipe of
+DECISIONS #12–#14). A regenerated BAM is **not** the original. Juan accepted each loss below knowingly. Every
+stripped file carries them. Anyone who deletes an original after `SAFE TO DELETE ORIGINAL: yes` accepts them too.
+
+**What comes back exactly:**
+- every base, quality, name, flag and non-kinetics tag;
+- `fn`/`rn`, the @RG lines (`CM` included);
+- the kinetics at every kept position, byte for byte. That is about 25% of positions:
+  - C−11 to C+12 around every CpG (the CpG window);
+  - every position whose kinetics the model flags as unexpected (τ 1e-3), with 10 bases of padding around each
+    flag.
+
+**What does not:**
+
+1. **Regenerated positions are model draws, not the molecule's values.** About 75% of positions are regenerated.
+   Their values come from a sequence-context model, matched to each strand's frame mean and SD.
+   - **Kinetics r²** on log(frames + 1), measured outside the CpG windows (HG02486, kept flags included):
+     - rebuilt vs original: IPD 0.16, PW 0.22;
+     - two regeneration seeds against each other: the same, 0.17 and 0.22;
+     - the same context in two different reads (the reference): 0.014 and 0.13.
+   - Inside the CpG windows the r² is 1.
+   - The median |rebuilt − original| outside the windows is 9 frames for IPD and 5 for PW.
+   - So a rebuilt value tells you the context's expectation and the strand's speed, nothing about that molecule
+     at that base. Any per-base analysis of regenerated positions measures the model, not the DNA. That includes
+     damage, non-CpG modification and 6mA, and KineticScan's own scoring.
+   - Sources: `Visualize_CpGWindow_Kinetics_R2.html`, `Visualize_Kinetics_Deltas.html`, data
+     `LongRead_Data/HG02486/cpgpca/kinr2_v2/`.
+
+2. **5mC (Jasmine C+m) moves very slightly, and one way.**
+   - **Per read:** 97.7% of CpG likelihoods are identical to the original, and the mean |ΔML| is 0.025 ML units.
+   - **Per site** (pb-CpG-tools, HG01081 chr20, about 5x): the mean change is −0.005 points (SE 0.001), and 93% of
+     sites are identical. That is about 460 times smaller than the sampling SD at this coverage.
+   - **The one-way part:** at Jasmine's own listing threshold (ML ≥ 128), regenerated reads list 0.0053 percentage
+     points fewer methylated CpGs. That is about 1,010 of 19.4 M on 100,000 HG02486 reads. The shift is the same at
+     every distance from a regenerated base, and it grows with the regenerated share (0.0035 pp at gap 50).
+   - **What is known of its cause:** it comes from the per-strand distribution of the regenerated values, not
+     their order (`OneWay_Loss.md`). Snapping values to the codec grid did not remove it (`Lattice_Snap.md`), nor
+     did per-strand quantile maps (`Quantile_Sweep.md`). A stricter τ made it worse (`Tau_Sweep.md`). Juan:
+     "Accept the loss", 2026-11-22.
+
+3. **5hmC (Jasmine C+h) is not reproduced.**
+   - About 28% of the original's listed 5hmC positions are not listed after regeneration, and others appear in
+     their place. Positions listed in both move by a mean |ΔML| of about 15. Two seeds disagree as much.
+   - It happens because Jasmine reads 5hmC from about 20–30 bases around a CpG, and the default keeps 11–12.
+   - Keeping ±30 would probably reproduce Jasmine's 5hmC output. It was not adopted: in this sample Jasmine's 5hmC
+     listings are not supported by ONT, and they track 5mC instead (`Spec_5hmC_Regeneration.md` §6). Juan: "Keep
+     the default", 2026-11-26.
+   - **Do not use Jasmine 5hmC on regenerated files.**
+
+**Where these numbers hold.**
+- **Tested only on:** one chemistry (Revio, binding kit 102-739-100, basecaller 5.0, ccs 7.0.0). The model was
+  fitted on HG01081 and tested on HG02486 from the same run.
+- **Caller:** Jasmine 26.1.3, a P2-C3 model applied to P1-C1 data. Juan judged the mismatch acceptable for a
+  relative test.
+- **Scale:** at most 100,000 reads.
+- **Not tested on regenerated files:** any other downstream tool.
+
+ELN files named here are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`. Full detail:
+`COMPRESSION.md` §1 and §3, and `Deployability_2026-11-26.md`.
+
 Detect **abnormal kinetics per base** in PacBio HiFi *unaligned* reads — signs
 of DNA damage and base modifications — by building an empirical model of the
 *expected* (unmodified) kinetics from the reads themselves and flagging
