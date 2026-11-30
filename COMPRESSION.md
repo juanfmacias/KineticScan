@@ -21,9 +21,19 @@ All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/Kine
 ## 1. What it claims, and what it does not
 
 **Claims** (each measured on 100,000 HG02486 Revio reads, 4.09 Gb, unless stated):
-- **Size:** the stripped BAM is **0.371×** the original BAM (8.76 GB → 3.25 GB). The kept kinetics are **27.5%**
-  of the original kinetics in BAM and **20.5%** in CRAM. A CRAM of the strip is 0.28× the original BAM, rewritten
-  by the same samtools (2.35 of 8.43 GB). The old gap-50 default (SP6) was 0.443×, 35.8% and 26.9%.
+- **Size, every ratio over the original BAM as delivered:**
+
+  | | original as CRAM (no strip) | stripped BAM | stripped CRAM |
+  |---|---|---|---|
+  | 100k HG02486 (8.76 GB BAM) | 0.742 | **0.371** | **0.268** |
+  | whole cell HG01081 s4 (65.7 GB BAM, 748,539 reads; `Spec_WholeCell_Run.md` §6.3) | 0.722 | **0.359** | **0.259** |
+
+  - CRAM alone saves about a quarter. Stripping saves about two-thirds whether the file is BAM or CRAM: stripped vs
+    original is 0.36 in both.
+  - Kinetics bytes kept (100k): 27.5% of the original BAM's kinetics as BAM, 20.5% as CRAM. Whole cell, CRAM to CRAM:
+    26.5%.
+  - The "0.28×" quoted before 2026-11-30 was the stripped CRAM over the *samtools-rewritten* original BAM.
+  - The old gap-50 default (SP6) was 0.443× in BAM.
 - **Jasmine 5mC survives the round trip.** 97.7% of per-read CpG likelihoods are identical, with mean |ΔML| 0.025
   ML units. Per site (pb-CpG-tools, HG01081 chr20), the mean change is −0.005 points.
   - The earlier measure, positions crossing ML 128, is withdrawn as a measure (Juan, 2026-11-25: ML is a
