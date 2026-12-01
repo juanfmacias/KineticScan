@@ -102,7 +102,7 @@ def strand_symbols(model, law, a, rec_name, strand, ipd, pw, n, codes):
                  C_ipd=base * NPREV + prev_i, C_pw=base_p * NPREV + prev_p)
     cells["D_pw"] = cells["C_pw"] * NIB + vbin(fr_i[k])
     grp = np.array([REASON_GROUP[r] for r in C.REASONS])[reason[k]]
-    return dict(si=si, sp=sp, ei=ei, ep=ep, cells=cells, grp=grp, raw=raw)
+    return dict(si=si, sp=sp, ei=ei, ep=ep, cells=cells, grp=grp, raw=raw, k=k)
 
 
 def records(a):
