@@ -300,3 +300,15 @@ passed 2026-11-30 (job 52025472). Run it on a compute node:
   per-window 5mC state adds 0.12%, and the CRAM 3.1 archive profile 2.2% of the file (`Spec_WindowState_Coding.md` §8,
   `Spec_WholeCell_Run.md` §7). Figures: `Analysis/LongRead/KineticScan/Visualize_Compression_Limits.html`.
 - The F5 law was fitted on the ±10 stripped population and is used unrefitted for ±12 strips (validated in SP6).
+
+## 8. Development experiments (not the default, not in any release)
+Nothing here changes the default recipe (DECISIONS #12–#15) or `kineticscan-v1.0.0`. Each is opt-in, separately
+named, and marked DEV in its code.
+- **The all-context state model** (`statemodel.py`, `--state-model`): kept as experimental by Juan, 2026-11-26.
+- **Confident-window regeneration** (`scripts/dev/confident_window_regen.py`, from 2026-12-02;
+  `Spec_ConfidentWindow_RoundTrip.md`). It regenerates the CpG windows whose original Jasmine 5mC likelihood is within
+  t of either end from a law for that state, to test whether Jasmine gives them back the same likelihood.
+  - **A deliberate deviation from the default,** for development only. It cuts a Jasmine likelihood, and the windows it
+    replaces could not be re-called; that would reverse Juan's 2026-11-24 rule that CpG windows stay re-callable.
+  - It writes only test BAMs under `LongRead_Data/.../confwin/`, never a stripped file, and has no strip format.
+  - The last state before it was started is tagged `kineticscan-pre-confwin-dev` (local).
