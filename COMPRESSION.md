@@ -280,8 +280,11 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
 | `ks-deploy`, `scripts/deploy_strip.py`, `scripts/deploy_regenerate.py` | whole-BAM wrappers: checks, strip + verify, regenerate + check, run record (Spec_Release_Wrapper.md) |
 | `src/kineticscan/deploy.py`, `scripts/freeze_code_release.py` | frozen code releases (`CODE_RELEASE.json`), package pins, model-release choice by chemistry, regenerated-output check |
 | `tests/test_deploy.py` | code release export and tamper detection, release choice, wrappers run from a frozen release, refusals |
+| `scripts/entropy_coding.py` | **study only:** held-out bits per kept value under frequency-table models A–D (`Entropy_Coding_Feasibility.md`); not used by strip or regenerate |
+| `scripts/window_state_coding.py`, `tests/test_window_state_coding.py` | **study only:** per-window state coding of the CpG windows (`Spec_WindowState_Coding.md`; gate not met, closed by Juan 2026-12-01) |
 
-Full suite: 180 tests (passed 2026-11-21, srun job 51677147). Run it on a compute node:
+Full suite: 248 tests passed at the release commit (bffb45b, job 51939309, 2026-11-28); the 6 window-state tests
+passed 2026-11-30 (job 52025472). Run it on a compute node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
 
 ## 7. Open
@@ -289,6 +292,11 @@ Full suite: 180 tests (passed 2026-11-21, srun job 51677147). Run it on a comput
   regenerated values' per-strand distribution, not their order; the exact statistic Jasmine reads is not identified.
 - A one-sided pad for PW-slow flags (about −4 … +11; `PadGap_Sweep.md` stage 1a).
 - H4b: a chemistry-matched caller and ONT agreement.
-- Whole-cell runs, other libraries and chemistries (the validation-data plan: HPRC2 Revio, then SMaHT tissues).
-- Speed (strip and regenerate are single-threaded Python).
+- Other libraries and chemistries (the validation-data plan: HPRC2 Revio, then SMaHT tissues). One whole cell is
+  done (HG01081 s4, `Spec_WholeCell_Run.md`): stripped CRAM 0.259 of the original BAM, Jasmine 5mC as seed vs seed.
+- Speed: `--threads` parallelises both steps, but on a whole cell the strip still left about 80% of its CPU idle
+  (serial offset pass and verify), and seed 1's slower regeneration is not explained.
+- **Lossless coding of the kept values is at its limit** (2026-12-01): table models reach 6.5% below CRAM, a free
+  per-window 5mC state adds 0.12%, and the CRAM 3.1 archive profile 2.2% of the file (`Spec_WindowState_Coding.md` §8,
+  `Spec_WholeCell_Run.md` §7). Figures: `Analysis/LongRead/KineticScan/Visualize_Compression_Limits.html`.
 - The F5 law was fitted on the ±10 stripped population and is used unrefitted for ±12 strips (validated in SP6).
