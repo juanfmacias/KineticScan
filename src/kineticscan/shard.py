@@ -16,6 +16,7 @@ import multiprocessing as mp
 import os
 import shutil
 import tempfile
+import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 import pysam
@@ -52,14 +53,20 @@ def plan(offs: List[int], total: int, chunk: int, n_shards: int) -> List[Tuple[i
 
 def _work(task):
     i, vo, n, part = task
-    return _G["fn"](vo, n, part)
+    t = time.time()
+    c = _G["fn"](vo, n, part)
+    return c, t, time.time()
 
 
 def run(inp: str, out: str, fn: Callable[[Optional[int], Optional[int], str], Dict], threads: int, chunk: int,
         shards_per_thread: int = 4) -> Tuple[List[Dict], Dict]:
     """fn(virtual offset, n records, part path) -> counts. Runs it over shards of `inp` in `threads` forked
-    processes and writes the concatenation to `out`. Returns the per-shard counts and a summary."""
+    processes and writes the concatenation to `out`. Returns the per-shard counts and a summary; summary["timing"]
+    holds the wall seconds of each phase (offsets, workers, cat) and the spread of per-shard wall times, so a slow
+    run says where its time went (Speed_Profile_2026-12-04.md)."""
+    t0 = time.time()
     offs, total = chunk_offsets(inp, chunk)
+    t_off = time.time()
     tasks = plan(offs, total, chunk, threads * shards_per_thread)
     tmp = tempfile.mkdtemp(prefix=os.path.basename(out) + ".parts.", dir=os.path.dirname(os.path.abspath(out)))
     tasks = [(i, vo, n, os.path.join(tmp, f"part{i:05d}.bam")) for i, vo, n in tasks]
@@ -67,14 +74,24 @@ def run(inp: str, out: str, fn: Callable[[Optional[int], Optional[int], str], Di
     try:
         if tasks:
             with mp.get_context("fork").Pool(min(threads, len(tasks))) as pool:
-                counts = pool.map(_work, tasks, chunksize=1)
+                res = pool.map(_work, tasks, chunksize=1)
+            t_work = time.time()
+            counts = [r[0] for r in res]
             pysam.cat("-o", out, *[t[3] for t in tasks])
         else:
+            res = []
             counts = [fn(None, 0, out)]
+            t_work = time.time()
     finally:
         _G.pop("fn", None)
         shutil.rmtree(tmp, ignore_errors=True)
-    return counts, dict(records=total, shards=len(tasks), threads=threads, chunk=chunk)
+    t_end = time.time()
+    walls = sorted(r[2] - r[1] for r in res)
+    timing = dict(offsets_s=round(t_off - t0, 1), workers_s=round(t_work - t_off, 1), cat_s=round(t_end - t_work, 1),
+                  shard_wall_s=dict(min=round(walls[0], 1), median=round(walls[len(walls) // 2], 1),
+                                    max=round(walls[-1], 1), sum=round(sum(walls), 1)) if walls else None,
+                  last_shard_start_s=round(max(r[1] for r in res) - t_off, 1) if res else None)
+    return counts, dict(records=total, shards=len(tasks), threads=threads, chunk=chunk, timing=timing)
 
 
 def add_counts(counts: List[Dict]) -> Dict:

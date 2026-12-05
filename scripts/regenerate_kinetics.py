@@ -193,17 +193,23 @@ def main():
             lookup.close()
         return tot
 
+    t_run = time.time()
     if a.threads > 1:
         # kineticscan.shard: draws are keyed by read and strand, so the output equals a one-process run
         counts, run = SH.run(a.inp, a.out, regen_range, a.threads, 1)
         tot = SH.add_counts(counts)
         tot.update(threads=run["threads"], shards=run["shards"])
+        timing = dict(setup_s=round(t_run - t0, 1), **run["timing"])
     else:
         tot = regen_range(None, None, a.out)
+        timing = dict(setup_s=round(t_run - t0, 1), records_s=round(time.time() - t_run, 1))
+    t_idx = time.time()
     if sorted_:
         pysam.index(a.out)
+    timing["index_s"] = round(time.time() - t_idx, 1)
     tot["regenerated_fraction"] = tot["regenerated"] / max(tot["bases"], 1)
     tot["seconds"] = round(time.time() - t0, 1)
+    tot["timing"] = timing                     # wall seconds per phase (Speed_Profile_2026-12-04.md)
     S.write_json(dict(stats=tot, provenance=prov), a.out + ".regen.json")
     print(json.dumps(tot, indent=1, default=str))
 

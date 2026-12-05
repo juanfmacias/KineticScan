@@ -191,16 +191,21 @@ def main():
             lookup.close()
         return tot
 
+    t_run = time.time()
     if a.threads > 1:
         # kineticscan.shard: shards cut at multiples of CHUNK records (the state decoding batch), so the output
         # equals a one-process run; without a state model every record is independent
         counts, run = SH.run(a.inp, a.out, strip_range, a.threads, CHUNK if sm is not None else 1)
         tot = SH.add_counts(counts)
         tot.update(threads=run["threads"], shards=run["shards"])
+        timing = dict(setup_s=round(t_run - t0, 1), **run["timing"])
     else:
         tot = strip_range(None, None, a.out)
+        timing = dict(setup_s=round(t_run - t0, 1), records_s=round(time.time() - t_run, 1))
+    t_idx = time.time()
     if sorted_:
         pysam.index(a.out)
+    timing["index_s"] = round(time.time() - t_idx, 1)
     tot["kept_fraction"] = tot["kept"] / max(tot["bases"], 1)
     tot["always_kept_fraction"] = tot["always_kept"] / max(tot["bases"], 1)      # CG mask, unmodelled, capped
     tot["flag_rate_of_tested"] = tot["flagged"] / max(tot["tested"], 1)       # nominal about 4 * tau
@@ -210,6 +215,7 @@ def main():
     tot["bytes_in"] = os.path.getsize(a.inp); tot["bytes_out"] = os.path.getsize(a.out)
     tot["size_ratio"] = tot["bytes_out"] / max(tot["bytes_in"], 1)
     tot["seconds"] = round(time.time() - t0, 1)
+    tot["timing"] = timing                     # wall seconds per phase (Speed_Profile_2026-12-04.md)
     tot["ds_removed"] = removed
     S.write_json(dict(stats=tot, provenance=prov), a.out + ".strip.json")
     print(json.dumps(tot, indent=1, default=str))

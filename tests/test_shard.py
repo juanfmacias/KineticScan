@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "src")); sys.path.insert(0, HERE)
 from kineticscan import shard as SH  # noqa: E402
 from test_stripregen import setup, _run  # noqa: F401, E402  (the module fixture)
 
-SKIP = {"seconds", "bytes_out", "size_ratio", "threads", "shards"}
+SKIP = {"seconds", "bytes_out", "size_ratio", "threads", "shards", "timing"}
 
 
 def _lines(path):
@@ -45,6 +45,9 @@ def test_threaded_strip_equals_one_process(setup):  # noqa: F811
     assert _stats(st3, ".strip.json") == _stats(setup["stripped"], ".strip.json")
     s = json.load(open(st3 + ".strip.json"))["stats"]
     assert s["threads"] == 3 and s["shards"] > 3
+    t = s["timing"]                                   # per-phase wall seconds are recorded
+    assert {"setup_s", "offsets_s", "workers_s", "cat_s", "index_s"} <= set(t)
+    assert t["shard_wall_s"]["max"] >= t["shard_wall_s"]["min"] >= 0
 
 
 def test_threaded_regen_equals_one_process(setup):  # noqa: F811
