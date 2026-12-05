@@ -140,3 +140,21 @@ def test_fitlaw_tiles_reach_aggregate(tmp_path):
     law, info = R.load_law(str(tmp_path / "law"))
     assert info["totals"]["records"] == 33
     assert np.load(str(tmp_path / "law.npz"))["counts"].sum() > 0
+
+
+def test_p1_grouping_and_diffs():
+    """confwin_p1: sites grouped by the original's C+m at cut t; d = arm - orig at C (C+m, C+h) and C+1 (G-h)."""
+    import confwin_p1 as Q
+    assert Q.groups_of(10, 3, 10) == ["clear_low", "clear_low_hlow"]
+    assert Q.groups_of(0, 200, 10) == ["clear_low", "clear_low_hhigh"]
+    assert Q.groups_of(245, None, 10) == ["clear_high"] and Q.groups_of(11, 0, 10) == ["middle"]
+    mo = {"C+m": {5: 2, 20: 250, 40: 100}, "C+h": {5: 1, 20: 0}, "G-h": {6: 4, 21: 9}}
+    ma = {"C+m": {5: 7, 20: 240, 40: 100}, "C+h": {5: 1}, "G-h": {6: 4, 21: 19, 41: 3}}
+    acc = Q.Acc(); acc.add_read(mo, ma, 10)
+    dv = np.arange(-255, 256)
+    def ds(g, k):
+        h = acc.h[(g, k)]; return sorted(np.repeat(dv, h).tolist())
+    assert ds("clear_low", "C+m") == [5] and ds("clear_low_hlow", "C+m") == [5]
+    assert ds("clear_high", "C+m") == [-10] and ds("clear_high", "G-h") == [10]
+    assert ds("middle", "C+m") == [0] and acc.only[("middle", "G-h")] == [0, 1]
+    assert acc.only[("clear_high", "C+h")] == [1, 0]
