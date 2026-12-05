@@ -117,3 +117,26 @@ def test_dev_banner_present():
     src = open(R.__file__).read()
     assert src.startswith('#!/usr/bin/env python\n"""*** DEV ONLY - NOT THE DEFAULT')
     assert "kineticscan-pre-confwin-dev" in src
+
+
+def test_fitlaw_tiles_reach_aggregate(tmp_path):
+    """fitlaw-count's files must be the ones fitlaw-aggregate reads, whether --out was given with or without .npz,
+    and the legacy X.npz.json totals name is still read (job 52195572 failed on this)."""
+    import argparse, json
+    rng = np.random.default_rng(1)
+    paths = []
+    for i, form in enumerate(("prefix", "npz", "legacy")):
+        counts, tail = toy_law(rng)
+        out = str(tmp_path / f"tile_{i}") + ("" if form == "prefix" else ".npz")
+        npz, js = R.tile_paths(out)
+        assert npz.endswith(f"tile_{i}.npz") and js.endswith(f"tile_{i}.json")
+        np.savez_compressed(npz, counts=counts, tail=tail)
+        if form == "legacy":
+            js = npz + ".json"
+        json.dump(dict(totals=dict(records=10 + i), fit_t=10, provenance={}), open(js, "w"))
+        paths.append(out)
+    man = tmp_path / "tiles.txt"; man.write_text("\n".join(paths) + "\n")
+    R.fitlaw_aggregate(argparse.Namespace(manifest=str(man), out=str(tmp_path / "law")))
+    law, info = R.load_law(str(tmp_path / "law"))
+    assert info["totals"]["records"] == 33
+    assert np.load(str(tmp_path / "law.npz"))["counts"].sum() > 0

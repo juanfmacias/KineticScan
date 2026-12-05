@@ -240,23 +240,35 @@ def fitlaw_count(a):
             if nbuf[0] > 5_000_000:
                 flush()
     flush()
-    np.savez_compressed(a.out, counts=cnt.reshape(2, 2, LCELLS, NV).astype(np.int64),
+    npz, js = tile_paths(a.out)
+    np.savez_compressed(npz, counts=cnt.reshape(2, 2, LCELLS, NV).astype(np.int64),
                         tail=tail.reshape(2, 2, NTAIL))
     S.write_json(dict(dev=DEV_BANNER, totals=tot, fit_t=a.fit_t,
                       provenance=S.provenance(a.bam, dict(vars(a), jasmine_bam=os.path.abspath(a.jasmine),
                                                           **M.model_provenance(model)))),
-                 a.out + ".json")
+                 js)
     print(json.dumps(tot))
+
+
+def tile_paths(path):
+    """A count tile is a pair: PREFIX.npz (counts) and PREFIX.json (totals, provenance). `path` may be the prefix
+    or PREFIX.npz; both name the same pair. (Before 2026-12-04, --out X.npz wrote the totals to X.npz.json, which
+    fitlaw-aggregate then could not find: job 52195572. The reader still accepts that legacy name.)"""
+    base = path[:-4] if path.endswith(".npz") else path
+    return base + ".npz", base + ".json"
 
 
 def fitlaw_aggregate(a):
     tiles = [l.strip() for l in open(a.manifest) if l.strip()]
     cnt = None; tail = None; tots = []
     for t in tiles:
-        z = np.load(t if t.endswith(".npz") else t + ".npz")
+        npz, js = tile_paths(t)
+        if not os.path.exists(js) and os.path.exists(npz + ".json"):
+            js = npz + ".json"   # legacy name, see tile_paths
+        z = np.load(npz)
         cnt = z["counts"].copy() if cnt is None else cnt + z["counts"]
         tail = z["tail"].copy() if tail is None else tail + z["tail"]
-        tots.append(json.load(open((t[:-4] if t.endswith(".npz") else t) + ".json")))
+        tots.append(json.load(open(js)))
     np.savez_compressed(a.out + ".npz", counts=cnt, tail=tail)
     sums = {k: sum(x["totals"][k] for x in tots) for k in tots[0]["totals"]}
     n0 = cnt.sum(axis=-1)
