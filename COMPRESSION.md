@@ -17,7 +17,7 @@ answers as on the original file.
 - The pad/gap sweep that set gap 0: `PadGap_Sweep.md` (figures `Visualize_PadGap_Stage2.html`).
 - Load-bearing choices: `DECISIONS.md` #12 (keep ±12 around CpGs), #13 (F5 regeneration law, frame matching) and
   #14 (no gap closing).
-All ELN paths are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`.
+All ELN paths are under the project's lab notebook (not public).
 
 ## 1. What it claims, and what it does not
 
@@ -90,7 +90,7 @@ STRIPPED.bam.strip.json            REGEN.bam.regen.json       (counts, sizes, pr
 - **F5 is fitted per pad/gap**, because the regenerator refuses a law fitted at a pad or gap other than the strip's.
   - The default strip (pad 10, gap 0) uses `….nulllaw_wr.stripped_u.pad10gap0.json`.
   - Gap-50 strips use `….nulllaw_wr.stripped_u.json`.
-- All of these live in `/scratch/twlab/Juan/LongRead_Data/HG01081/sitemodel/`. Regeneration finds the F5 law by
+- All of these live in `$DATA/HG01081/sitemodel/`. Regeneration finds the F5 law by
   name: `LAW.json` → `LAW.stripped_u.padPgapG.json` for the strip's own pad and gap, else `LAW.stripped_u.json`.
 
 ### 2.2 Strip: what is kept (`stripregen.keep_mask`, plus `cg_extra`)
@@ -197,7 +197,7 @@ Options:
 Each command submits one sbatch job on cpu_E52650 (8 CPUs, 32 GB; override with `KS_CPUS`, `KS_MEM`,
 `KS_CONSTRAINT`):
 ```bash
-K=/scratch/twlab/Juan/LongRead_Data/releases/kineticscan/code/kineticscan-v1.0.0
+K=$DATA/releases/kineticscan/code/kineticscan-v1.0.0
 $K/ks-deploy strip IN.bam OUTDIR             # OUTDIR/IN.stripped.bam, verified; last log line SAFE TO DELETE ORIGINAL: yes|no
 $K/ks-deploy regenerate OUTDIR/IN.stripped.bam OUTDIR --seed 0      # OUTDIR/IN.regen_s0.bam, checked
 ```
@@ -236,7 +236,7 @@ scripts/verify_stripped.py --orig IN.bam --stripped STRIPPED.bam     # exit 0 an
 scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --release RELEASE_DIR
 ```
 - **Release of the default recipe:**
-  `/scratch/twlab/Juan/LongRead_Data/releases/kineticscan/revio_102-739-100_bc5.0_v2read1p_pad10gap0/`. It covers
+  `$DATA/releases/kineticscan/revio_102-739-100_bc5.0_v2read1p_pad10gap0/`. It covers
   binding kit 102-739-100, basecaller 5.0, ccs 7.0.0 only. Its files are read-only; a refit is a new directory.
 - **Checksums:** since 2026-11-26 the strip @CO line records the sha256 of the model `.npz` and `.json`, the strip
   law and the F5 law, and pins the F5 law by path. Regeneration refuses a file that differs.
@@ -264,8 +264,8 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
     the offset pass, the workers (with the spread of per-shard times), the join of the parts and the index. The
     records written are unchanged. Release `kineticscan-v1.0.0` predates this and records the total `seconds` only.
 - **Jasmine outputs** sit in `jasmine_j26.1.3/` directories named by version.
-- **The default (gap 0) files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/padgap/pg10_0/`.
-- **The SP6 files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/sp6/`.
+- **The default (gap 0) files:** `$DATA/HG02486/strip_size_100k_v3wr/padgap/pg10_0/`.
+- **The SP6 files:** `$DATA/HG02486/strip_size_100k_v3wr/sp6/`.
 
 ## 6. Code map
 | file | role |

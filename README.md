@@ -1,5 +1,9 @@
 # KineticScan
 
+> Public copy, 2026-12-05. Paths written as `$DATA` and `$REF_DIR` were directories on the SLURM cluster this was
+> developed on; the lab notebook that documents each experiment is not public. Earlier commits contain those
+> cluster paths and job drivers.
+
 > **Where to start (2026-11-19).** This README describes the original *unaligned* CLI, as inherited (June 2026).
 > KineticScan now has three tracks; `AGENTS.md` lists them.
 > - **`COMPRESSION.md`**: strip and regenerate kinetics. This is the current work.
@@ -67,7 +71,7 @@ stripped file carries them. Anyone who deletes an original after `SAFE TO DELETE
 - **Scale:** at most 100,000 reads.
 - **Not tested on regenerated files:** any other downstream tool.
 
-ELN files named here are under `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`. Full detail:
+ELN files named here are under the project's lab notebook (not public). Full detail:
 `COMPRESSION.md` §1 and §3, and `Deployability_2026-11-26.md`.
 
 Detect **abnormal kinetics per base** in PacBio HiFi *unaligned* reads — signs

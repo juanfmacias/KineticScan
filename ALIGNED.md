@@ -1,7 +1,7 @@
 # KineticScan aligned track: from an aligned HiFi BAM to per-base calls
 
 State as of 2026-11-12. Owner: longread-engineer.
-- **Design and results:** in the ELN, `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/`
+- **Design and results:** in the ELN, the project's lab notebook (not public)
   (index: `README.md` there).
 - **Known problems** found by the 2026-11-12 audit are listed in
   `Analysis/LongRead/KineticScan/Audit_2026-11-12_AlignedTrack.md`. Read it before trusting outputs.
@@ -57,7 +57,7 @@ Methylation calls belong to methylation-specialist.
   - Check that the tags survived, read by read (input vs aligned: presence, lengths, values; audit A12):
     `sbatch scripts/check_kinetics_tags.sbatch <hifi_reads.bam> <aligned.bam> <out.json>`. It may scan the
     whole aligned BAM. The older name-count check is `Code/LongRead/HG01081_Revio_s4/postalign_checks.sh`.
-- **Reference FASTA**, the one aligned to: `/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa`.
+- **Reference FASTA**, the one aligned to: `$REF_DIR/chm13v2.0_maskedY_rCRS.fa`.
 - **Environment:** `KineticScan/.venv` (Python). Call `.venv/bin/python` explicitly; the venv's own shebangs
   are stale (beacon ISS-228). All steps are pure Python, so any node class works.
 - **Chemistry:** recorded from the BAM read groups into every output (BINDINGKIT, SEQUENCINGKIT,
@@ -72,13 +72,13 @@ Methylation calls belong to methylation-specialist.
   without the per-strand correction, load with `molpause=False`. Every score output records
   `model_fingerprint`, `molpause_applied` and the molpause fit's regions, job and commit.
 
-## Steps, as run for HG01081 s4 (all through sbatch; never `--time`; wrapper logs go to `/scratch/twlab/Juan/LongRead_Data/logs/` since 1420def, earlier ones are in `HG01081/logs/`)
+## Steps, as run for HG01081 s4 (all through sbatch; never `--time`; wrapper logs go to `$DATA/logs/` since 1420def, earlier ones are in `HG01081/logs/`)
 Set the variables once:
 ```bash
-KS=/scratch/twlab/Juan/Alberts_Code/KineticScan
-D=/scratch/twlab/Juan/LongRead_Data/HG01081
+KS=/path/to/KineticScan
+D=$DATA/HG01081
 BAM=$D/aligned/HG01081.m84046_230707_205716_s4.chm13.bam
-REF=/scratch/twlab/Juan/KineticScan_data/ref/chm13v2.0_maskedY_rCRS.fa
+REF=$REF_DIR/chm13v2.0_maskedY_rCRS.fa
 M=$D/sitemodel/HG01081_s4.sitemodel.v2
 ```
 

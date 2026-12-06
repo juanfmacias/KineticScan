@@ -7,8 +7,8 @@
 #
 # Submits one sbatch job on the oldest node class unless told otherwise. Settings (environment):
 #   KS_CONSTRAINT (cpu_E52650)  KS_CPUS (8)  KS_MEM (32G)  KS_PARTITION (general)
-#   KS_LOGDIR (/scratch/twlab/Juan/LongRead_Data/logs)  KS_SBATCH_ARGS (extra sbatch options, e.g. --dependency=...)
-# No --time is set. Run it from the frozen code release (LongRead_Data/releases/kineticscan/code/<tag>/), not from
+#   KS_LOGDIR (./logs)  KS_SBATCH_ARGS (extra sbatch options, e.g. --dependency=...)
+# No --time is set. Run it from a frozen code release ($KS_RELEASES_ROOT/code/<tag>/), not from
 # the development checkout; the wrappers refuse a checkout unless given --allow-dev.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -30,7 +30,7 @@ fi
 if [ "$NOW" = 1 ]; then
   exec "$PY" "$SCRIPT" "$@"
 fi
-LOGDIR="${KS_LOGDIR:-/scratch/twlab/Juan/LongRead_Data/logs}"
+LOGDIR="${KS_LOGDIR:-$PWD/logs}"
 mkdir -p "$LOGDIR"
 JOB=$(sbatch --parsable --job-name="ks_$CMD" --partition="${KS_PARTITION:-general}" \
         --constraint="${KS_CONSTRAINT:-cpu_E52650}" --cpus-per-task="${KS_CPUS:-8}" --mem="${KS_MEM:-32G}" \

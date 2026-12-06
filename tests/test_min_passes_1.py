@@ -28,8 +28,8 @@ def test_legacy_edges_are_unchanged():
 
 
 def test_existing_real_model_loads_with_its_own_edges():
-    p = "/scratch/twlab/Juan/LongRead_Data/HG01081/sitemodel/HG01081_s4.sitemodel.v2read"
-    if not os.path.exists(p + ".json"):
+    p = os.environ.get("KS_REAL_MODEL", "")             # prefix of a trained model, e.g. .../HG01081_s4.sitemodel.v2read
+    if not p or not os.path.exists(p + ".json"):
         pytest.skip("real model not present")
     m = M.ExpectedModel(p, molpause=False)
     assert m.pass_edges.tolist() == M.PASS_EDGES.tolist() and m.nb == 11

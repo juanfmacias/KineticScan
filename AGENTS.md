@@ -20,7 +20,7 @@ damage and non-CpG chemical modifications**, per base, per molecule, from
 - **Aligned track (built 2026-11-11 to 13; the compression track reuses its site model):** an aligned HiFi BAM goes in; per-base calls against the kinetics expected
   for each base's sequence context come out. Juan's goal, 2026-11-11. Everything about it is in
   **`ALIGNED.md`**: what it does, validation status, exact commands, outputs and code map. Its design and
-  results are in the ELN, `/scratch/twlab/Juan/Alberts_Code/Analysis/LongRead/KineticScan/` (index:
+  results are in the ELN, the project's lab notebook (not public) (index:
   `README.md`), and known problems in `Audit_2026-11-12_AlignedTrack.md` there.
   - Modules: `sitectx`, `sitemodel`, `sitescore`, `molscore`, `molpause`, `segscore`.
   - Tests: `test_sitectx`, `test_sitemodel`, `test_sitescore`, `test_molscore`, `test_tailmodel`,

@@ -1,5 +1,8 @@
 # scripts/: what each file is
 
+> The cluster job drivers (`*.sbatch`) named below are not in the public repository; they ran these scripts on
+> one SLURM cluster. `$DATA` stands for that cluster's data directory, and the lab notebook is not public.
+
 Three kinds of script share this folder:
 - **pipeline:** produces an artefact that later steps or results depend on.
 - **diagnostic:** one-off analyses behind an ELN entry; their outputs are figures and tables, not inputs.
@@ -78,4 +81,4 @@ Validation and diagnostics (behind `Analysis/.../HG02486_2023Cells_Tests.md` and
 `score_region.sbatch`, `footprint_scan.sbatch`, `footprint_enrichment.py`, `viz_region.py`.
 They serve the `kineticscan` CLI (`train`, `score`, `score-patches`, `cpg-control`, `spike-eval`) described in
 `../README.md` and `../SPEC.md`. The aligned track does not use them. The BAM it uses was aligned by
-`/scratch/twlab/Juan/Alberts_Code/Code/LongRead/HG01081_Revio_s4/align.sbatch`, not by `align_pbmm2.sbatch`.
+a cluster alignment driver (not public), not by `align_pbmm2.sbatch`.

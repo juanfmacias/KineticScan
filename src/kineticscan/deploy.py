@@ -26,7 +26,8 @@ from . import release as REL
 from . import sitectx as S
 from . import stripregen as SR
 
-DEFAULT_RELEASES_ROOT = "/scratch/twlab/Juan/LongRead_Data/releases/kineticscan"
+DEFAULT_RELEASES_ROOT = os.environ.get("KS_RELEASES_ROOT",
+                                       os.path.join(os.path.expanduser("~"), "kineticscan_releases"))
 PINNED = ("numpy", "pysam", "scipy")
 BGZF_EOF = bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")
 

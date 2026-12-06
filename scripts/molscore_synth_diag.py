@@ -2,7 +2,7 @@ import sys, pathlib, tempfile, numpy as np
 import atexit, os, shutil
 _HERE = os.path.dirname(os.path.abspath(__file__))     # audit A16: works from any working directory
 sys.path[:0] = [os.path.join(_HERE, "..", "src"), os.path.join(_HERE, "..", "tests")]
-_SCRATCH = "/scratch/twlab/Juan/LongRead_Data/tmp"        # visible from compute nodes
+_SCRATCH = os.environ.get("KS_TMPDIR", tempfile.gettempdir())   # set KS_TMPDIR to a directory compute nodes see
 
 
 def _tmpdir():
