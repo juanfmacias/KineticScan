@@ -1,7 +1,8 @@
 # KineticScan compression track: strip and regenerate HiFi kinetics
 
-Status as of 2026-11-21 (defaults changed by DECISIONS #14: gap 0), longread-engineer. This is the entry point for the
-compression track. The aligned scoring track is `ALIGNED.md`; the inherited unaligned CLI is `README.md`.
+Status as of 2026-12-05, longread-engineer. The default recipe (DECISIONS #12–#15) has not changed since release
+`kineticscan-v1.0.0` (2026-11-28); later changes are development experiments (§8) and run-time logging (§5). This is
+the entry point for the compression track. The aligned scoring track is `ALIGNED.md`; the inherited unaligned CLI is `README.md`.
 
 **Purpose (Juan, 2026-11-13).** Kinetics are 87.9% of a HiFi BAM's bytes (Design_v4 §2). Keep the real kinetics
 only where the read's own sequence does not explain them, and drop the rest. When kinetics are needed, regenerate
@@ -258,7 +259,10 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
   - every parameter;
   - the KineticScan version, tag and commit, whether it ran from a frozen code release or a checkout, and whether
     the code was modified (since 2026-11-28; before that, the commit and the dirty flag only);
-  - the SLURM job id and host.
+  - the SLURM job id and host;
+  - wall seconds per phase under `stats.timing` (since 2026-12-05, commit 601f828): setup, and for `--threads` runs
+    the offset pass, the workers (with the spread of per-shard times), the join of the parts and the index. The
+    records written are unchanged. Release `kineticscan-v1.0.0` predates this and records the total `seconds` only.
 - **Jasmine outputs** sit in `jasmine_j26.1.3/` directories named by version.
 - **The default (gap 0) files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/padgap/pg10_0/`.
 - **The SP6 files:** `/scratch/twlab/Juan/LongRead_Data/HG02486/strip_size_100k_v3wr/sp6/`.
@@ -272,6 +276,7 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
 | `src/kineticscan/arlatent.py` | correlated draws (H4a-AR; optional, not default) |
 | `src/kineticscan/statemodel.py` | **experimental** all-context state model (`--state-model`, `--protect-cg`); not the default (Juan 2026-11-26; Spec_StateModel_AllContexts.md §14) |
 | `scripts/strip_kinetics.py`, `scripts/regenerate_kinetics.py` | the two CLIs |
+| `src/kineticscan/shard.py`, `tests/test_shard.py` | `--threads N`: one pass records where each chunk of records starts, forked workers write part BAMs, `samtools cat` joins them; the output equals a one-process run; per-phase timing |
 | `src/kineticscan/release.py`, `scripts/freeze_release.py` | sha256 checksums in the strip @CO line, frozen model releases (Spec_Release_Verify.md) |
 | `scripts/verify_stripped.py` | the check before deleting an original: header, every record and kept value, files, a regeneration sample |
 | `scripts/fit_nulllaw.py` | law fitting: `reads` tiles and `aggregate` |
@@ -282,9 +287,12 @@ scripts/regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam --seed 0 --rele
 | `tests/test_deploy.py` | code release export and tamper detection, release choice, wrappers run from a frozen release, refusals |
 | `scripts/entropy_coding.py` | **study only:** held-out bits per kept value under frequency-table models A–D (`Entropy_Coding_Feasibility.md`); not used by strip or regenerate |
 | `scripts/window_state_coding.py`, `tests/test_window_state_coding.py` | **study only:** per-window state coding of the CpG windows (`Spec_WindowState_Coding.md`; gate not met, closed by Juan 2026-12-01) |
+| `scripts/dev/confident_window_regen.py`, `scripts/dev/confwin_p1.py`, `tests/test_confident_window_regen.py` | **DEV only, closed:** confident-window regeneration (§8) |
 
-Full suite: 248 tests passed at the release commit (bffb45b, job 51939309, 2026-11-28); the 6 window-state tests
-passed 2026-11-30 (job 52025472). Run it on a compute node:
+Full suite: 248 tests passed at the release commit (bffb45b, job 51939309, 2026-11-28). Tests added since were run
+on their own: the 6 window-state tests (2026-11-30, job 52025472), the 9 confident-window tests (2026-12-04), and
+the shard, strip/regenerate and deploy tests after the timing change (53 passed, 2026-12-05). The full suite has
+not been rerun since the release. Run it on a compute node:
 `srun -p general -c 4 --mem 32G .venv/bin/python -m pytest -q tests`.
 
 ## 7. Open
@@ -294,8 +302,14 @@ passed 2026-11-30 (job 52025472). Run it on a compute node:
 - H4b: a chemistry-matched caller and ONT agreement.
 - Other libraries and chemistries (the validation-data plan: HPRC2 Revio, then SMaHT tissues). One whole cell is
   done (HG01081 s4, `Spec_WholeCell_Run.md`): stripped CRAM 0.259 of the original BAM, Jasmine 5mC as seed vs seed.
-- Speed: `--threads` parallelises both steps, but on a whole cell the strip still left about 80% of its CPU idle
-  (serial offset pass and verify), and seed 1's slower regeneration is not explained.
+- Speed (`Speed_Profile_2026-12-04.md`). Measured so far:
+  - Per-record compute is about 0.085 s for strip and 0.15 s for regenerate. That is about 44 and 78 min for a
+    whole cell on 24 CPUs, against 1.7 h and 4.2 h observed. Most of the regenerate time is not compute.
+  - Reading from /scratch is limited by decoding when /scratch is healthy, and small reads are not slow. /scratch
+    throughput varied up to 10× within an hour, which explains the slowest timings. Copying files to node-local disk
+    was considered and dropped as not portable.
+  - Still open: where regenerate's extra time goes (per-phase timing added 2026-12-05; a 100k run with 24 threads is
+    the test), the serial offset pass, and the single-threaded reads in verify and the regenerate check.
 - **Lossless coding of the kept values is at its limit** (2026-12-01): table models reach 6.5% below CRAM, a free
   per-window 5mC state adds 0.12%, and the CRAM 3.1 archive profile 2.2% of the file (`Spec_WindowState_Coding.md` §8,
   `Spec_WholeCell_Run.md` §7). Figures: `Analysis/LongRead/KineticScan/Visualize_Compression_Limits.html`.
@@ -312,3 +326,10 @@ named, and marked DEV in its code.
     replaces could not be re-called; that would reverse Juan's 2026-11-24 rule that CpG windows stay re-callable.
   - It writes only test BAMs under `LongRead_Data/.../confwin/`, never a stripped file, and has no strip format.
   - The last state before it was started is tagged `kineticscan-pre-confwin-dev` (local).
+  - **Closed by Juan, 2026-12-04, after a 1,000-read check** (`Spec_ConfidentWindow_RoundTrip.md` §11). The plumbing
+    worked, but Jasmine did not give the likelihoods back:
+    - clear-low windows rose by +38.8 ML units on average;
+    - clear-high windows fell by −63.4;
+    - the middle windows moved by 10.1 on average, against 0.05 for the default.
+  - The per-state law separates the two states only weakly: a median of +1.1 IPD frames per cell, and no difference
+    in PW. The code stays as DEV only; nothing uses it.
