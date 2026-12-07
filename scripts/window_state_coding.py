@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Spec_WindowState_Coding.md (2026-11-30): does a per-window state, choosing between state-specific model-B tables,
+"""Window-state coding test: does a per-window state, choosing between state-specific model-B tables,
 code the kept CpG-window kinetics in fewer bits than one table, once the label and tables are paid for? Measures
 held-out cross-entropy only; builds no codec; changes no strip.
 
@@ -8,11 +8,11 @@ held-out cross-entropy only; builds no codec; changes no strip.
   window_state_coding.py run     --manifest LIST --out OUT [--configs A,B,S2,S4,K2,K3,K4] [--procs P]
                                  (LIST: extract OUT prefixes, one per line)
 
-Values and windows (spec §3):
+Values and windows:
 - A *window value* is a kept position whose keep reason is in the CpG-window group of entropy_coding.py
   (reasons cg and margin). Its window is the nearest CpG C on the same kinetic strand, ties to the downstream C, as
   entropy_coding.cpg_class does it. Symbols and model-B cells are entropy_coding.strand_symbols' own.
-- The oracle state (step 1) is Jasmine's 5mC ML at that CpG: C+m at the C for the forward strand (fi/fp); for the
+- The oracle state is Jasmine's 5mC ML at that CpG: C+m at the C for the forward strand (fi/fp); for the
   reverse strand (ri/rp), the same CpG's C+m: Jasmine 26.1.3 gives 5mC one likelihood per CpG (`strand_ml`). It is a likelihood,
   binned at training-half quantiles; it is never thresholded into calls. Windows Jasmine does not list get their own
   "unlisted" state.
@@ -22,7 +22,7 @@ Models scored on held-out molecules (CRC32 halves, both directions, mean reporte
   B        entropy_coding model B (sequence, model expectation, passes, strand, CpG offset)
   S2, S4   B x oracle state (2 or 4 ML bins + unlisted); the label is FREE (a ceiling)
   K2..K4   B x learned state, hard EM on the training half; label charged -log2 pi(state); "+chain" also scores the
-           label given the previous window's label on the same strand (step 3; states chosen as without the chain)
+           label given the previous window's label on the same strand (states chosen as without the chain)
 Tables use the study's smoothing toward model A's marginal, alpha 16.
 """
 import argparse, json, os, sys, time, zlib
@@ -60,7 +60,7 @@ def strand_ml(mods: dict, strand: str, L: int, cstarts: np.ndarray) -> np.ndarra
     """Jasmine 5mC ML for each CpG start of one kinetic strand (UNLISTED where not listed).
     mods: {(base, strand_flag, code): {query_pos: ml}} from pysam's modified_bases on the (unaligned) Jasmine
     record, positions in the forward read's coordinates.
-    Jasmine 26.1.3 writes 5mC only as C+m on the forward read (MM keys seen on HG02486 2026-11-30: A+a, C+h,
+    Jasmine 26.1.3 writes 5mC only as C+m on the forward read (MM keys seen on HG02486: A+a, C+h,
     C+m, G-h, T-a; no G-m): one likelihood per CpG for the duplex. Both kinetic strands of a CpG take that C+m.
     forward strand: the CpG C at strand index p is the forward C at p.
     reverse strand: the strand is the reverse complement; its CpG C at index i pairs with the forward G at

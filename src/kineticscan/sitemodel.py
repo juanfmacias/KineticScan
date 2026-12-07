@@ -1,4 +1,4 @@
-"""Expected-kinetics model for the per-site detector (Design_v0 §3).
+"""Expected-kinetics model for the per-site detector.
 
 Trained on an ALIGNED HiFi BAM: every clean, CG-free observation (sitectx)
 contributes to per-context sums. Nothing is subsampled, so memory stays fixed
@@ -6,11 +6,13 @@ whatever the BAM size.
 
     Var(y | context c, passes n) = kappa_c * (a/n + b)
 
-- mu_c     : winsorized mean of y = log1p(frames) in context c (DECISIONS #1, #5)
-- kappa_c  : per-context variance multiplier (DECISIONS #2 -- load-bearing)
-- a, b     : global pass law (DECISIONS #4), fitted jointly with kappa
+- mu_c     : winsorized mean of y = log1p(frames) in context c (the
+             modified/damaged tail must not set the baseline)
+- kappa_c  : per-context variance multiplier (load-bearing: a single global
+             spread miscalibrates z across contexts)
+- a, b     : global pass law, fitted jointly with kappa
 - backoff  : thin contexts borrow from a shorter context, dropping offsets in a
-             measured order (least informative first; Phase0 greedy order)
+             measured order (least informative first, from a greedy search)
 
 Two passes over the BAM for v0/v1; v2 adds molecule normalization in pass 2 and
 a third pass, the pause tail (see "v2" below). Pass 1 gives per-context mean/sd. Pass 2 drops
@@ -20,10 +22,10 @@ accumulates (a) per-context x pass-bin sums at the model window, and (b)
 train/test sums at a WIDER window. (b) is used for an exact held-out R^2 of
 candidate windows, by summing cells over the offsets a candidate leaves out.
 
-The model-error term tau^2 (Design_v0 §4) needs site-level aggregation and is
+The model-error term tau^2 (see sitescore) needs site-level aggregation and is
 a separate step; it is NOT fitted here.
 
-v2 (spec "normalize"/"tail", MolScore_v0 entry 2026-11-12):
+v2 (spec keys "normalize" and "tail"):
 - Molecule-strand normalization. Each (read, strand) has its own kinetic speed
   (z autocorrelation 0.26 at 200 bp on HG01081 s4). From pass 2 on, every
   (read, strand) is shifted by its own median residual against the PASS-1
@@ -48,9 +50,9 @@ import numpy as np
 from . import sitectx as S
 
 # Pass bins. Each model carries its own edges (model JSON "pass_edges"): the bins of PASS_EDGES_ALL at or above its
-# min_passes. min_passes = 3 gives exactly the edges every model before 2026-11-13 used (PASS_EDGES, NB below,
+# min_passes. min_passes = 3 gives exactly the original 3-pass-minimum edges (PASS_EDGES, NB below,
 # which remain the defaults for code that has no model). min_passes = 1 adds the 1- and 2-pass bins (strip/regenerate:
-# 52% of HG01081 s4 strand-bases have < 3 passes, RoundTrip_T1_T4_HG01081_s4_chr20.md).
+# on HG01081, 52% of strand-bases have < 3 passes).
 PASS_EDGES_ALL = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 10**9])
 PASS_EDGES = PASS_EDGES_ALL[PASS_EDGES_ALL >= 3]                    # legacy default, min_passes >= 3
 NB = PASS_EDGES.size - 1
@@ -140,7 +142,7 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
                           min_passes=g["min_passes"], seed=g["seed"] + chrom_idx,
                           stats=stats, context=g.get("context", "reference"))
     for o in it:
-        cg = cg_mask(o["ctx"])            # same rule as every scorer (audit A3)
+        cg = cg_mask(o["ctx"])            # same rule as every scorer
         if cg.all():
             continue
         if norm is not None:
@@ -155,8 +157,8 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
         buf["ninv"].append(np.full(npos, 1.0 / o["n"]))
         blk = o["pos"][m] // g["block"] + chrom_idx * 10**6
         # True = train. NOT a random split: 2654435761 is odd and chrom_idx*10**6 is
-        # even, so this is the parity of the block index, alternating 100-kb blocks
-        # (audit A18). Kept as is: changing it would change every trained model.
+        # even, so this is the parity of the block index, alternating 100-kb blocks.
+        # Kept as is: changing it would change every trained model.
         buf["half"].append(((blk * 2654435761) % 2**32) % 2 == 0)
         nbuf += npos
         if nbuf >= flush_at:
@@ -372,7 +374,7 @@ def _survival(h):
 def fit_tail(p3, mc, offsets, candidates, log=print, min_tail=50):
     """The pause-tail model (module docstring, v2). Returns (arrays, meta).
 
-    Known approximations (audit A18; left as is, since changing them means a retrain):
+    Known approximations (left as is, since changing them means a retrain):
     - Each context's expected exceedance count uses the winsorized pass-2 counts
       (mc), rescaled globally. Winsorizing removes more of the tail in heavy-tailed
       cells, so their rho is biased slightly upward, i.e. their p slightly
@@ -482,11 +484,12 @@ def heldout_window_r2(tr: Tuple, te: Tuple, max_offsets, window, min_count=20) -
 # Driver
 # --------------------------------------------------------------------------- #
 SPEC_V1 = {
-    # v1 (2026-11-11): v0's held-out R^2 on all 12.4G HG01081 s4 observations
-    # (job 50912547) still rose at the widest window tested: IPD [-9,+2] .1809
+    # v1: v0's held-out R^2 on all 12.4G HG01081 s4 observations still rose at
+    # the widest window tested: IPD [-9,+2] .1809
     # vs [-7,+1] .1664; PW [-8,+1] .4557 vs [-6,0] .4399. Model = those best
     # windows; IPD test window one base further upstream ([-10,+2], 13 bases,
-    # 67M cells -- the dense limit). Phase0 marginal R^2 at +3 was 0.0000, so
+    # 67M cells -- the dense limit). The v0 window probe's marginal R^2 at +3
+    # was 0.0000, so
     # +3 is not tested. drop_order: farthest-from-centre first, upstream before
     # downstream at equal distance (v0's greedy order was measured on a sample
     # too small for these widths).
@@ -501,7 +504,8 @@ SPEC_V1 = {
 }
 
 SPEC_V0 = {
-    # Phase0 (HG01081 s4, job 50912378): IPD window [-7,+1], PW [-6,0].
+    # v0: windows from a greedy window probe on a sample of HG01081 s4: IPD
+    # [-7,+1], PW [-6,0].
     # drop_order = reverse of the greedy add order measured there.
     "ipd": {"offsets": list(range(-7, 2)), "max_offsets": list(range(-9, 3)),
             "drop_order": [0, 1, -7, -6, -5, -1, -2, -3],
@@ -650,23 +654,23 @@ def save(result: Dict, prefix: str, provenance: Dict) -> None:
 
 def cg_mask(ctx: np.ndarray) -> np.ndarray:
     """THE CG exclusion, used by training and by every scorer: the observation's
-    full read-oriented +-A context contains a CG dinucleotide. Until the
-    2026-11-12 audit (A3) the scorers used the narrower model-window cell flag,
-    while training never saw observations with a CG anywhere in +-A."""
+    full read-oriented +-A context contains a CG dinucleotide. Scorers must not
+    use the narrower model-window cell flag instead: training never sees
+    observations with a CG anywhere in +-A."""
     return S.has_cg(ctx)
 
 
 def fingerprint(prefix: str) -> str:
     """Short content hash of a trained model (its .json, which holds the training
     provenance). Side files (molpause, segnull) and score outputs record it, so a
-    side file built for another or a retrained model is refused (audit A4)."""
+    side file built for another or a retrained model is refused."""
     import hashlib
     with open(prefix + ".json", "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()[:16]
 
 
 def model_provenance(model: "ExpectedModel") -> Dict:
-    """What a score output must record about its model (audit A4): the model's
+    """What a score output must record about its model: the model's
     fingerprint and training BAM, and whether the per-strand pause correction was
     applied (and which fit). Two p columns that mean different things can then
     not be confused."""
@@ -689,7 +693,7 @@ class ModelMismatch(ValueError):
 
 def check_compatible(model: "ExpectedModel", bam_read_groups, min_passes: int,
                      allow: bool = False) -> Dict:
-    """Audit A5: before scoring, the BAM must match the model's training data on
+    """Before scoring, the BAM must match the model's training data on
     chemistry (every read group's READTYPE, BINDINGKIT, SEQUENCINGKIT,
     BASECALLERVERSION, FRAMERATEHZ must equal one of the training BAM's), and
     min_passes must be at least the model's (the pass law is fitted from there
@@ -737,8 +741,8 @@ class ExpectedModel:
                                        else cell_has_cg(m["offsets"])),
                                mu1=(z[f"{ch}_mu1"] if f"{ch}_mu1" in z.files else None))
         self.normalize = bool(self.meta.get("normalize"))
-        # where ctx came from in training (sitectx.iter_clean_obs); models before
-        # 2026-11-13 have no key and are reference-context
+        # where ctx came from in training (sitectx.iter_clean_obs); models made
+        # before read context existed have no key and are reference-context
         self.context = self.meta.get("context", "reference")
         self.min_mol_obs = int(self.meta.get("min_mol_obs", MIN_MOL_OBS))
         self.tail = None
@@ -754,7 +758,7 @@ class ExpectedModel:
         if molpause and self.tail is not None and os.path.exists(prefix + ".molpause.json"):
             with open(prefix + ".molpause.json") as fh:
                 mp = json.load(fh)
-            # audit A4: a side file is applied only to the model it was fitted for
+            # a side file is applied only to the model it was fitted for
             if mp.get("model_fingerprint") != self.fingerprint:
                 raise ValueError(
                     f"{prefix}.molpause.json was fitted for model {mp.get('model_fingerprint')!r}, "
@@ -797,7 +801,7 @@ class ExpectedModel:
         Valid as a survival probability in the slow tail, where it is used for calls.
         rho_c and f_b were fitted at T0 = 4 SD, so for z well below T0 the product is
         not a calibrated P(Z >= z): for example rho = 0.3 gives p of about 0.3 at
-        z = -3 (audit, reviewer finding 5). BH rejections are unaffected, since only
+        z = -3. BH rejections are unaffected, since only
         small p matters. Calibration checks should use x <= 1e-2."""
         t = self.tail
         Sz = self.tail_survival(z)
@@ -808,7 +812,8 @@ class ExpectedModel:
     def tail_survival(self, z: np.ndarray) -> np.ndarray:
         """The genome-wide pooled slow survival S(z), before the context and pass
         scaling: a step function on the DZ grid up to z_star, extrapolated
-        exponentially beyond it. slow_p uses it; figures should too (audit A14)."""
+        exponentially beyond it. slow_p uses it; figures should too, so they show the
+    tail the p-values actually use."""
         t = self.tail
         if t is None:
             raise ValueError("model has no pause-tail model (train with spec v2)")

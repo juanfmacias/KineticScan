@@ -1,4 +1,4 @@
-"""statescreen: the CG-free hidden-state screen (StateScreen_CGfree_6mer.md)."""
+"""statescreen: the CG-free hidden-state screen over CG-free 6-mers."""
 import os, sys
 import numpy as np
 

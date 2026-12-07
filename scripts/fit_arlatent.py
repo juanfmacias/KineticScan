@@ -1,12 +1,13 @@
 #!/usr/bin/env python
-"""Fit the correlated-regeneration latent (kineticscan.arlatent; HG02486_2023Cells_Tests.md H4a-AR).
+"""Fit the correlated-regeneration latent (kineticscan.arlatent): regenerated values correlated
+along the read, like the real ones, instead of independent draws.
 
   fit_arlatent.py --acf ACF_PREFIX --out ARLATENT.json [--max-misfit 0.02]
 
 Input: kinetics_acf.py output (ACF_PREFIX.tsv and .json), normal-score scale g. Per pass stratum and channel
 (ii -> ipd, pp -> pw), least squares of corr(k) = sum_j w_j phi_j^k over lags 1..2000, with two components; three
-if any lag misses by more than --max-misfit (pre-registered 0.02). Writes the parameter file regenerate_kinetics.py
-reads, with the fit table and the ACF file's provenance.
+if any lag misses by more than --max-misfit (default 0.02, fixed before the fit). Writes the parameter file
+regenerate_kinetics.py reads, with the fit table and the ACF file's provenance.
 """
 import argparse, json, os, sys
 import numpy as np

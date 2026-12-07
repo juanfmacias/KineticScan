@@ -1,4 +1,4 @@
-# pbcore 2.1.2 pbcore.io.align._BamSupport.framesToCode, frames 0..1100 -> codec V1 code (dumped 2026-11-13, conda env pbcore)
+# pbcore 2.1.2 pbcore.io.align._BamSupport.framesToCode, frames 0..1100 -> codec V1 code
 0 0
 1 1
 2 2

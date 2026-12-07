@@ -1,5 +1,5 @@
 """codec V1 encode agrees with PacBio's reference implementation (pbcore 2.1.2 framesToCode) for every frame value
-0..1100. The table was dumped from the conda env pbcore on 2026-11-13 (tests/data/pbcore_codecv1_frames_to_code.txt)."""
+0..1100. The table was dumped from that pbcore version (tests/data/pbcore_codecv1_frames_to_code.txt)."""
 import os
 import sys
 

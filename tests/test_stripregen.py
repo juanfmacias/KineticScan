@@ -1,10 +1,9 @@
-"""T0 for strip/regenerate (Design_v4 §6): synthetic aligned BAM with known per-molecule events.
+"""Base tests for strip/regenerate: synthetic aligned BAM with known per-molecule events.
 
 Checks: the per-record layout equals sitectx.iter_clean_obs(context="read"); the stripped BAM is kinetics-free and
 declares it; kept values come back byte for byte, and every other field is unchanged; supplementary records are
 restored from their primary; regeneration is deterministic in the seed; implanted events are kept (recall);
-regenerated values follow the null law; DS items and raw-frame (B,S) arrays round trip; capped values are kept.
-No prior art in Juan's ELN or General_Code (checked 2026-11-13; Compression/ holds only generic bgzip/CRAM wrappers)."""
+regenerated values follow the null law; DS items and raw-frame (B,S) arrays round trip; capped values are kept."""
 import array
 import importlib.util
 import json
@@ -348,7 +347,7 @@ def test_unaligned_bam_round_trip(setup, tmp_path):
 
 
 def test_v3_law_from_whole_reads_calibrates_and_drives_ipd_slow(setup, tmp_path):
-    """NullLaw_v3: a law fitted through strip's own per-strand path (fit_nulllaw.py reads, record-parity halves) is
+    """A law fitted through strip's own per-strand path (fit_nulllaw.py reads, record-parity halves) is
     stamped v3 and calibrates on its own library in transfer_check, where IPD slow now comes from the law."""
     model = str(setup["tmp"] / "model")
     tile, law = str(tmp_path / "t0.npz"), str(tmp_path / "v3.nulllaw.json")
@@ -387,7 +386,8 @@ def test_ipd_slow_source_follows_the_law_version():
 
 
 def test_sampler_draw_u_matches_draw(setup):
-    """H4a-AR: the copula path (inverse CDF from given uniforms) has the same distribution as the v1 draw."""
+    """For the autoregressive latent: the copula path (inverse CDF from given uniforms) has the same distribution as
+    the v1 draw."""
     from scipy.stats import ks_2samp
     sm = NL.Sampler(setup["law"])
     rng = np.random.default_rng(5)
@@ -420,8 +420,8 @@ def _stripped_lag1(setup, path, st):
 
 
 def test_latent_regeneration_keeps_kept_values_and_is_deterministic(setup):
-    """H4a-AR: --latent cond/uncond restore kept values exactly, are deterministic in the seed, and make the
-    regenerated values correlated along the strand (v1 draws are not)."""
+    """Autoregressive latent: --latent cond/uncond restore kept values exactly, are deterministic in the seed, and
+    make the regenerated values correlated along the strand (v1 draws are not)."""
     tmp = setup["tmp"]
     lat = str(tmp / "latent.json")
     params = {s: {"ipd": [[0.3, 0.8]], "pw": [[0.2, 0.8]]} for s in ("1", "2-3", "4-9", ">=10")}
@@ -458,7 +458,7 @@ def _strand_z_at(model, rec, ipd, pw, n, off_i, off_p, idx):
 
 
 def test_strip_moments_leave_the_strip_unchanged_and_match_z(setup, tmp_path):
-    """H4a-SP F2: --moments adds four floats per strand to Xm (mean and SD of z over the stripped positions) and
+    """z moments: --moments adds four floats per strand to Xm (mean and SD of z over the stripped positions) and
     changes nothing else in the strip."""
     st = str(tmp_path / "stripped_m.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
@@ -485,7 +485,7 @@ def test_strip_moments_leave_the_strip_unchanged_and_match_z(setup, tmp_path):
 
 
 def test_regeneration_matches_strand_moments(setup, tmp_path):
-    """H4a-SP F2: --match-strand-moments restores kept values exactly, is deterministic, and gives each strand's
+    """z moments: --match-strand-moments restores kept values exactly, is deterministic, and gives each strand's
     regenerated z the strip's stored mean and SD (up to codec rounding); it refuses a strip without moments."""
     st = setup.get("stripped_moments")
     if st is None:
@@ -524,7 +524,7 @@ def test_regeneration_matches_strand_moments(setup, tmp_path):
 
 
 def test_stripped_population_law(setup, tmp_path):
-    """H4a-SP F1: fit_nulllaw.py reads --population stripped counts only the positions the strip strips (fewer than
+    """fit_nulllaw.py reads --population stripped counts only the positions the strip strips (fewer than
     the tested population, and narrower: the pad/gap-kept neighbourhoods of flags are left out); the law is stamped
     as such, and regenerate_kinetics.py --regen-law draws from it and refuses a tested-population law."""
     model = str(setup["tmp"] / "model")
@@ -559,7 +559,7 @@ def test_stripped_population_law(setup, tmp_path):
 
 
 def test_stratified_sampler_draws_from_its_expectation_row(setup):
-    """H4a-SP3 F3: with expectation strata, z_ipd and z_pw come from the (pass bin, expectation bin) row of their
+    """With expectation strata, z_ipd and z_pw come from the (pass bin, expectation bin) row of their
     own channel; a thin row falls back to the pass-bin marginal; draws without e are unchanged."""
     law = json.loads(json.dumps(setup["law"]))
     nbins = len(law["channels"]["ipd"]["slow"]["by_pass"])
@@ -595,10 +595,10 @@ def test_stratified_sampler_draws_from_its_expectation_row(setup):
 
 
 def test_expectation_stratified_law_fits_and_regenerates(setup, tmp_path):
-    """H4a-SP3 F3: fit_nulllaw.py reads --population stripped --expect-strata stores per (pass, expectation bin)
-    histograms with the same total as the stripped population; aggregate carries them into the law; regenerating
-    with that law (and F2 moments) restores kept values exactly and is deterministic; --expect-strata refuses the
-    tested population."""
+    """Expectation strata: fit_nulllaw.py reads --population stripped --expect-strata stores per (pass, expectation
+    bin) histograms with the same total as the stripped population; aggregate carries them into the law (its
+    fit_population is labelled F3); regenerating with that law (and z moments) restores kept values exactly and is
+    deterministic; --expect-strata refuses the tested population."""
     model = str(setup["tmp"] / "model")
     tile = str(tmp_path / "e.npz")
     _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model, "--out", tile, "--max-records",
@@ -636,7 +636,7 @@ def test_expectation_stratified_law_fits_and_regenerates(setup, tmp_path):
 
 
 def test_solve_frame_map_recovers_a_known_map():
-    """H4a-SP4 F4: the per-strand solve finds the (m, g) that produced a frame mean and SD, and reports failure for a
+    """Frame moments: the per-strand solve finds the (m, g) that produced a frame mean and SD, and reports failure for a
     target outside the gain range."""
     rng = np.random.default_rng(3)
     k = 4000
@@ -651,9 +651,10 @@ def test_solve_frame_map_recovers_a_known_map():
 
 
 def test_frame_moments_strip_and_regeneration(setup, tmp_path):
-    """H4a-SP4 F4: --frame-moments adds four floats per strand (13) and changes nothing else (first 9 as the F2
-    strip); --match-strand-frames restores kept values exactly, is deterministic, gives each strand's regenerated
-    frames the stored mean and SD (up to codec rounding and redraws), counts solve fallbacks, refuses an F2-only strip
+    """Frame moments: --frame-moments adds four floats per strand (13) and changes nothing else (first 9 as the
+    z-moments strip); --match-strand-frames restores kept values exactly, is deterministic, gives each strand's
+    regenerated frames the stored mean and SD (up to codec rounding and redraws), counts solve fallbacks, refuses a
+    z-moments-only strip
     and is exclusive with --match-strand-moments."""
     model = str(setup["tmp"] / "model")
     f2 = setup.get("stripped_moments")
@@ -718,8 +719,9 @@ def test_frame_moments_strip_and_regeneration(setup, tmp_path):
 
 
 def test_frame_rounds_correct_the_stored_moments(setup, tmp_path):
-    """H4a-SP4b F4b: --frame-rounds 1 is F4 exactly; --frame-rounds 4 brings each strand's stored (codec-rounded,
-    redrawn) IPD and PW frames closer to the strip's frame moments, keeps kept values exactly, and reports rounds."""
+    """--frame-rounds 1 is single-round frame matching exactly; --frame-rounds 4 brings each strand's stored
+    (codec-rounded, redrawn) IPD and PW frames closer to the strip's frame moments, keeps kept values exactly, and
+    reports rounds."""
     st = str(tmp_path / "stripped_f.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
          "--allow-model-mismatch", "--moments", "--frame-moments")
@@ -755,8 +757,9 @@ def test_frame_rounds_correct_the_stored_moments(setup, tmp_path):
 
 
 def test_standardized_strand_law(setup, tmp_path):
-    """H4a-SP5 F5: fit_nulllaw.py reads --population stripped --standardize-strands histograms each strand's
-    standardized z (pooled mean 0, variance 1 over the counted positions); the law is stamped standardized;
+    """Standardized-strand (regeneration) law: fit_nulllaw.py reads --population stripped --standardize-strands
+    histograms each strand's standardized z (pooled mean 0, variance 1 over the counted positions); the law is stamped
+    standardized (fit_population labelled F5);
     regeneration refuses it without a per-strand map and, with --match-strand-frames, keeps kept values exactly."""
     model = str(setup["tmp"] / "model")
     tile = str(tmp_path / "u.npz")
@@ -795,8 +798,8 @@ def test_dilate_unit():
 
 
 def test_cg_extra_widens_the_kept_set_only(setup, tmp_path):
-    """H4a-SP6: the default strip (cg_extra 2, DECISIONS #12) keeps a strict superset of --cg-extra 0, stamps the
-    header, and regeneration restores every kept value exactly."""
+    """The default strip (cg_extra 2: two more bases kept on each side of a CG) keeps a strict superset of
+    --cg-extra 0, stamps the header, and regeneration restores every kept value exactly."""
     model = str(setup["tmp"] / "model")
     outs = {}
     for e in (0, 2):                                       # 2 is the default: no flag passed
@@ -826,9 +829,9 @@ def test_cg_extra_widens_the_kept_set_only(setup, tmp_path):
 
 
 def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
-    """DECISIONS #13: with no options, strip stores frame moments (header moments=frames) and regenerate draws from
-    the F5 law beside the strip's law (LAW.stripped_u.json) with --match-strand-frames --frame-rounds 4; without that
-    law, or on a strip without frame moments, it refuses and names --regen-law strip."""
+    """Defaults: with no options, strip stores frame moments (header moments=frames) and regenerate draws from
+    the regeneration law beside the strip's law (LAW.stripped_u.json) with --match-strand-frames --frame-rounds 4;
+    without that law, or on a strip without frame moments, it refuses and names --regen-law strip."""
     import shutil
     model = str(setup["tmp"] / "model")
     law = str(tmp_path / "law.json"); shutil.copy(model + ".nulllaw.json", law)
@@ -854,7 +857,7 @@ def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
     assert p["regen_law_path"].endswith("law.stripped_u.json") and p["match_strand_frames"] and p["frame_rounds"] == 4
     assert js["stats"]["frame_strands"] > 0 and "frame_rounds_used" in js["stats"]
     shutil.copy(str(tmp_path / "law.stripped_u.json"), str(tmp_path / "law.stripped_u.pad10gap0.json"))
-    out2 = str(tmp_path / "regen_pg.bam")                       # DECISIONS #14: the strip's own pad/gap law wins
+    out2 = str(tmp_path / "regen_pg.bam")                       # a law fitted at the strip's own pad/gap wins
     _run("regenerate_kinetics.py", "--in", st, "--out", out2, "--seed", "0")
     assert json.load(open(out2 + ".regen.json"))["provenance"]["params"]["regen_law_path"].endswith(
         "law.stripped_u.pad10gap0.json")
@@ -870,7 +873,7 @@ def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
 
 
 def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
-    """CpGWindow_Compression_Feasibility M1/M2: the accounting reproduces the strip's kept count, every kept position
+    """CpG-window accounting: the accounting reproduces the strip's kept count, every kept position
     gets one reason, and residual coding decodes exactly."""
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
@@ -892,8 +895,8 @@ def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
 
 
 def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
-    """PadGap_Sweep stage 1: the (10, 50) grid point is the SP6 strip's keep rule exactly; block deflate matches
-    cpgwin.deflate_size; the aggregate writes the whole grid and a signature profile."""
+    """Pad/gap sweep: the (10, 50) grid point is the keep rule of a strip at pad 10, gap 50 exactly; block deflate
+    matches cpgwin.deflate_size; the aggregate writes the whole grid and a signature profile."""
     from kineticscan import cpgwin as C
     spec = importlib.util.spec_from_file_location("pgs", os.path.join(ROOT, "scripts", "padgap_sweep.py"))
     pgs = importlib.util.module_from_spec(spec); spec.loader.exec_module(pgs)
@@ -904,7 +907,7 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
-         "--gap", "50")                                         # SP6's strip
+         "--gap", "50")                                         # strip at gap 50 (pad 10 is the default)
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "pg")
     _run("padgap_sweep.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json",
@@ -921,7 +924,7 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
 
 
 def test_tau_sweep_reproduces_the_default_strip(setup, tmp_path):
-    """Tau_Sweep stage 1: the (tau 1e-3, pad 10) point is the default strip exactly (kept and flags); the log10 min-p
+    """Tau sweep: the (tau 1e-3, pad 10) point is the default strip exactly (kept and flags); the log10 min-p
     histogram below 1e-3 counts the same flags; tau 0 flags nothing; stricter tau never keeps more."""
     spec = importlib.util.spec_from_file_location("ts", os.path.join(ROOT, "scripts", "tau_sweep.py"))
     ts = importlib.util.module_from_spec(spec); spec.loader.exec_module(ts)
@@ -1006,9 +1009,9 @@ def test_cpgwin_window_data_on_real_strands(setup):
 
 
 def test_hybrid_kinetics_swaps_marginal_or_order_only(setup, tmp_path):
-    """OneWay_Loss: every hybrid keeps the kept positions' original bytes; at the regenerated positions ordR is the
-    original multiset in the regenerated rank order, margR the regenerated multiset in the original rank order,
-    shuffle a joint permutation of the original (IPD, PW) pairs; deterministic in the seed."""
+    """Order-versus-marginal hybrids: every hybrid keeps the kept positions' original bytes; at the regenerated
+    positions ordR is the original multiset in the regenerated rank order, margR the regenerated multiset in the
+    original rank order, shuffle a joint permutation of the original (IPD, PW) pairs; deterministic in the seed."""
     out = str(tmp_path / "hy")
     args = ("--orig", setup["bam"], "--stripped", setup["stripped"], "--regen", setup["regen"]["s0"],
             "--modes", "ordR,margR,shuffle", "--threads", "1")
@@ -1058,7 +1061,7 @@ def test_hybrid_kinetics_swaps_marginal_or_order_only(setup, tmp_path):
 
 
 def test_hybrid_snap_v1_and_parity():
-    """Lattice_Snap.md: snapV1 lands every value on the codec-V1 decode grid, nearest first, ties split; snapV1par
+    """Codec-grid snapping: snapV1 lands every value on the codec-V1 decode grid, nearest first, ties split; snapV1par
     moves only odd values below 64, by one, at about the tabulated rate, keeping the mean."""
     spec = importlib.util.spec_from_file_location("hk", os.path.join(ROOT, "scripts", "hybrid_kinetics.py"))
     hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
@@ -1086,7 +1089,7 @@ def test_hybrid_snap_v1_and_parity():
 
 
 def test_hybrid_qmap_matches_stored_quantiles():
-    """Quantile_Sweep.md: qmapK maps a strand's regenerated values onto K stored quantiles of the original values,
+    """Quantile maps: qmapK maps a strand's regenerated values onto K stored quantiles of the original values,
     keeps their order, stores K uint16 per channel, and leaves strands with < MIN_Q_N positions alone."""
     spec = importlib.util.spec_from_file_location("hk", os.path.join(ROOT, "scripts", "hybrid_kinetics.py"))
     hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
@@ -1111,7 +1114,7 @@ def test_hybrid_qmap_matches_stored_quantiles():
 
 
 def test_hybrid_qmap7m_rematches_moments():
-    """Quantile_Sweep.md: qmap7m = qmap7, then the regenerated mean and SD restored (in frames)."""
+    """Quantile maps: qmap7m = qmap7, then the regenerated mean and SD restored (in frames)."""
     spec = importlib.util.spec_from_file_location("hk", os.path.join(ROOT, "scripts", "hybrid_kinetics.py"))
     hk = importlib.util.module_from_spec(spec); spec.loader.exec_module(hk)
     rng = np.random.default_rng(4)
@@ -1124,7 +1127,7 @@ def test_hybrid_qmap7m_rematches_moments():
 
 
 def test_regen_fixedpoint_finds_nothing_then_finds_planted_values(setup, tmp_path):
-    """Review_2026-11-23 check #2: a regeneration conditioned on the strip's law and tau leaves no flagged or capped
+    """Fixed point: a regeneration conditioned on the strip's law and tau leaves no flagged or capped
     value at regenerated positions (scored as the regenerator scores a draw); a planted extreme value and a planted
     cap at regenerated positions are both found."""
     out = str(tmp_path / "fp")
@@ -1169,7 +1172,7 @@ def test_regen_fixedpoint_finds_nothing_then_finds_planted_values(setup, tmp_pat
 
 
 def test_audit_strands_counts_what_the_strip_would_drop(setup, tmp_path):
-    """Review_2026-11-23 check #5: one channel missing or a wrong length is counted as dropped; pairs of
+    """Dropped strands: one channel missing or a wrong length is counted as dropped; pairs of
     full-length arrays, and strands with neither array, are not."""
     recs = _recs(setup["bam0"])[:5]
     with pysam.AlignmentFile(setup["bam0"]) as b:

@@ -33,7 +33,7 @@ def het(tmp_path_factory):
     prefix = str(tmp / "model"); M.save(res, prefix, {"test": True})
     m0 = M.ExpectedModel(prefix, molpause=False)
     meta = MP.fit(MP.collect_groups(bam, fa, m0, "chrT", 0, 40_000, rc), log=lambda *_: None)
-    MP.save(meta, prefix)          # stamped with the model fingerprint (audit A4)
+    MP.save(meta, prefix)          # stamped with the model fingerprint
     m1 = M.ExpectedModel(prefix)
     out = {}
     for tag, m in (("before", m0), ("after", m1)):

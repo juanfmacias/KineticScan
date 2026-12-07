@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""OneWay_Loss.md: hybrid reads that swap the marginal or the order of the regenerated values, one at a time.
+"""One-way 5mC loss check: hybrid reads that swap the marginal or the order of the regenerated values, one at a time.
 
   hybrid_kinetics.py --orig ORIG.bam --stripped STRIPPED.bam --regen REGEN.bam --modes ordR,margR[,shuffle]
                      --seed K --out PREFIX [--threads 4]
@@ -11,13 +11,13 @@ change, per strand and per channel (IPD, PW):
   margR    the regenerated values, rearranged into the original values' rank order
            (regenerated marginal, original order)
   shuffle  the original values randomly permuted, IPD and PW together (original marginal, no order)
-Lattice_Snap.md adds two modes that act on the regenerated values in their regenerated order:
+Two modes test snapping to the codec lattice; they act on the regenerated values in their regenerated order:
   snapV1     each regenerated value moved to the nearest codec-V1 decode value (0-63 exact, 64-190 step 2,
              192-444 step 4, 448-952 step 8), ties at random
   snapV1par  snapV1, then each odd value k < 64 moved to k-1 or k+1 (half each) with probability q_k; the table
              (per channel) comes from --parity-npz, a PREFIX.marginal.npz: q_k = max(0, 1 - d_orig / d_regen),
              d = count(k) / mean(count(k-1), count(k+1)) in its pooled histograms
-Quantile_Sweep.md adds qmap3 / qmap7 / qmap15: the regenerated values (regenerated order) mapped per strand and channel
+Quantile maps qmap3 / qmap7 / qmap15: the regenerated values (regenerated order) mapped per strand and channel
 onto K stored quantiles of the original values at the regenerated positions. Both are dequantized,
 x = log1p(v + u), u ~ U[0, 1); the stored quantiles are rounded to 1/512 (uint16); the map is piecewise linear in x
 between the regenerated values' own K quantiles and the stored ones, shifted by the end offset beyond them;

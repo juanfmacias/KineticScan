@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Phase 0 for the per-site detector: which context offsets carry kinetic
-information? (Design_v0 §3: the window is measured, not assumed.)
+information? (The window is measured, not assumed.)
 
 1. Sample clean observations (sitectx.sample_region) per chromosome, in parallel.
 2. Drop windows containing CG (CpG is control, not training data).
@@ -36,7 +36,7 @@ def _one(args):
     side = path[:-4] + ".params.json"
     key = dict(bam=os.path.abspath(bam), ref=os.path.abspath(ref), chrom=chrom, A=A, frac=frac,
                min_passes=mp, seed=seed)
-    # audit A11: reuse a cached sample only if it was drawn with exactly these
+    # reuse a cached sample only if it was drawn with exactly these
     # parameters (the cache used to be reused whatever --A/--frac/--seed were)
     if os.path.exists(path) and os.path.exists(side):
         with open(side) as fh:

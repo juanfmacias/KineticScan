@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Is the original-vs-regenerated 5mC difference a shift or noise? (HG02486_2023Cells_Tests.md, H4a-SP4b-dir)
+"""Is the original-vs-regenerated 5mC difference a shift or noise?
 
   mmml_direction.py --stripped STRIPPED.bam --orig ORIG_CALLS.bam --s0 REGEN0_CALLS.bam --s1 REGEN1_CALLS.bam
                     --out OUT

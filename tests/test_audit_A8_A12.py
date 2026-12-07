@@ -1,4 +1,4 @@
-"""Regression tests for audit findings A8, A10, A11 and A12 (2026-11-12). A9 is
+"""Regression tests for code-review findings A8, A10, A11 and A12. A9 is
 test_molpause::test_theta_is_the_other_halfs_estimate.
 
 A8.  Pooling separately scored regions with bhmerge gives the q of one BH over

@@ -1,4 +1,4 @@
-"""Genome-wide Benjamini-Hochberg across separately scored regions (audit A8).
+"""Genome-wide Benjamini-Hochberg across separately scored regions.
 
 Each score call runs BH over its own region, so q depends on region size. For
 a genome-wide FDR the p-values of all regions must be pooled and BH run once

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Strip one whole BAM with the deployed recipe and verify it (Spec_Release_Wrapper.md §2.3, 2026-11-28).
+"""Strip one whole BAM with the deployed recipe and verify it.
 
 Usage (normally through `ks-deploy strip IN.bam OUTDIR`, which submits this as one sbatch job):
   deploy_strip.py IN.bam OUTDIR [--release DIR | --releases-root DIR] [--threads N] [--allow-dev]

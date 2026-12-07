@@ -1,4 +1,5 @@
-"""arlatent (H4a-AR): the prior reproduces its ACF; conditioning equals dense Gaussian conditioning."""
+"""arlatent (autoregressive latent prior): the prior reproduces its ACF; conditioning equals dense Gaussian
+conditioning."""
 import os, sys
 import numpy as np
 

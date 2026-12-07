@@ -5,8 +5,8 @@ Usage:
   train_sitemodel.py --bam ALN.bam --ref REF.fa --out-prefix PREFIX \
       [--chroms chr1,...] [--threads 8] [--A 10] [--spec v2] [--min-passes 3] \
       [--min-count 50] [--winsor-k 4]
---spec defaults to v2, the current model (audit A10). Before 2026-11-12 the default was
-v1, and the HG01081 v2 model was trained with an explicit --spec v2.
+--spec defaults to v2, the current model. Earlier versions defaulted to v1, and the
+HG01081 v2 model was trained with an explicit --spec v2.
 Writes PREFIX.npz (mu/kappa/level/count per context, IPD and PW) and
 PREFIX.json (windows, pass law, held-out window R^2, stats, provenance).
 """
@@ -31,7 +31,7 @@ def main():
     ap.add_argument("--chroms", default=",".join([f"chr{i}" for i in range(1, 23)] + ["chrX"]))
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--A", type=int, default=10)
-    # audit A10: v2 (molecule normalization + pause tail) is the current model; molpause and
+    # v2 (molecule normalization + pause tail) is the current model; molpause and
     # segnull need it. v0/v1 remain selectable for comparison.
     ap.add_argument("--spec", choices=sorted(M.SPECS), default="v2")
     ap.add_argument("--tmpdir", default=None, help="worker sum files (default: next to --out-prefix)")

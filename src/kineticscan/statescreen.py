@@ -1,9 +1,10 @@
-"""A screen for hidden kinetic states in contexts without a CpG (StateScreen_CGfree_6mer.md).
+"""A screen for hidden kinetic states in contexts without a CpG.
 
 For every 6-mer core with no CG, windows of 26 positions (core start at offset 0, window offsets -12..+13) around
 its occurrences, in the strand's native orientation, keyed by sequence (not genome position). The value at each
 position is the residual log1p(frames) - strand offset - context expectation, with the context's expected variance.
-States are fitted with cpgwin's M3b model (tied variance, inverse-variance weighting) using one flank class.
+States are fitted with cpgwin's K-state window model (local speed removed, tied variance, inverse-variance
+weighting) using one flank class.
 """
 from __future__ import annotations
 
@@ -167,7 +168,7 @@ def max_run(seq: str) -> int:
     return best
 
 
-# --- anchoring control (StateScreen_CGfree_6mer.md, "Anchoring control") ---
+# --- anchoring control: windows at random CG-free starts, to measure how often states appear by chance ---
 
 class AnchorCollector(Collector):
     """`nsets` pooled sets of windows anchored at randomly chosen eligible CG-free core starts (any core).

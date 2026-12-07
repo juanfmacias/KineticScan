@@ -1,16 +1,16 @@
 #!/usr/bin/env python
-"""Strip HiFi kinetics that the read-context model explains (kineticscan.stripregen; Design_v4).
+"""Strip HiFi kinetics that the read-context model explains (kineticscan.stripregen).
 
   strip_kinetics.py --in HIFI.bam --out STRIPPED.bam --model PREFIX [--nulllaw PREFIX.nulllaw.json]
                     [--tau 1e-3 --pad 10 --gap 0 --min-passes 3 --cg-extra 2]
 
-  [--state-model PREFIX [--protect-cg]]  (Spec_StateModel_AllContexts.md) the all-context state model: each value
+  [--state-model PREFIX [--protect-cg]]  (kineticscan.statemodel) the all-context state model: each value
   is judged against the states its neighbours support, with no CG mask, and a posterior state path is stored in
-  Xk/Xl. --protect-cg keeps the CG mask and --cg-extra on top (arm A). Records are processed in chunks so the
+  Xk/Xl. --protect-cg keeps the CG mask and --cg-extra on top. Records are processed in chunks so the
   state decoding is batched; output order is unchanged.
 
-  [--release DIR]  (Spec_Release_Verify.md) take the model, strip law and F5 law from a frozen release
-  (freeze_release.py) instead of --model/--nulllaw; the release's files are checked against its MANIFEST first.
+  [--release DIR]  take the model, strip law and F5 law (the per-strand standardized regeneration law) from a
+  frozen release (freeze_release.py) instead of --model/--nulllaw; the release's files are checked against its MANIFEST first.
 
 The @CO line records the sha256 of the model (.npz, .json), the strip law and the F5 law regeneration will use
 (found beside the strip law as regenerate_kinetics.py --regen-law auto does, or none), and regeneration refuses
@@ -69,21 +69,21 @@ def main():
             ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
     ap.add_argument("--allow-model-mismatch", action="store_true")
     ap.add_argument("--moments", dest="moments", action="store_true", default=True,
-                    help="H4a-SP F2 (default on, DECISIONS #13): store per-strand mean/SD of z over the stripped "
+                    help="(default on) store per-strand mean/SD of z over the stripped "
                          "positions in Xm (9 per strand)")
     ap.add_argument("--no-moments", dest="moments", action="store_false",
                     help="pre-F5 strip: no moments (Xm 5 per strand); regenerate it with --regen-law strip")
     ap.add_argument("--frame-moments", dest="frame_moments", action="store_true", default=None,
-                    help="H4a-SP4 F4 (default: on with --moments): also the mean/SD of IPD and PW frames there "
+                    help="(default: on with --moments) also the mean/SD of IPD and PW frames there "
                          "(13 per strand)")
     ap.add_argument("--no-frame-moments", dest="frame_moments", action="store_false")
     ap.add_argument("--cg-extra", type=int, default=2,
-                    help="H4a-SP6: also keep this many positions per side past the CG mask (default 2: +-12; "
-                         "DECISIONS #12). 0 gives the pre-SP6 +-10 strip")
+                    help="also keep this many positions per side past the CG mask (default 2: +-12). "
+                         "0 gives the older +-10 strip")
     ap.add_argument("--threads", type=int, default=1,
                     help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--state-model", default=None, help="all-context state model prefix (fit_statemodel.py)")
-    ap.add_argument("--protect-cg", action="store_true", help="with --state-model: keep the CG mask (arm A)")
+    ap.add_argument("--protect-cg", action="store_true", help="with --state-model: keep the CG mask")
     ap.add_argument("--allow-reference-context", action="store_true",
                     help="testing only: accept a reference-context model")
     a = ap.parse_args()
@@ -104,7 +104,7 @@ def main():
         sys.exit("--cg-extra must be >= 0")
     model = M.ExpectedModel(a.model, molpause=False)
     if model.context != "read" and not a.allow_reference_context:
-        sys.exit(f"{a.model} is a {model.context}-context model; strip needs a read-context model (Design_v4 Q1)")
+        sys.exit(f"{a.model} is a {model.context}-context model; strip needs a read-context model")
     if a.min_passes is None:
         a.min_passes = int(model.meta.get("min_passes", 3))
     if a.protect_cg and not a.state_model:
@@ -115,7 +115,7 @@ def main():
                  f"not {model.fingerprint}")
     law_path = a.nulllaw or a.model + ".nulllaw.json"
     law = NL.load(model, law_path)
-    # Spec_Release_Verify.md: pin the F5 law regeneration will use, and the sha256 of every file it opens
+    # pin the F5 law regeneration will use, and the sha256 of every file it opens
     regen_law_path = rel_regen_law if release is not None else REL.find_f5_law(law_path, a.pad, a.gap)
     if sm is not None:
         regen_law_path = None                         # state-model strips name their law at regeneration
@@ -139,7 +139,7 @@ def main():
                         f"min_passes={a.min_passes}",
                         f"mask=cg_within_+-{model.A}" if (sm is None or a.protect_cg) else "mask=none",
                         "capped=kept",
-                        f"cg_extra={a.cg_extra if (sm is None or a.protect_cg) else 0}",   # absent pre-SP6: 0
+                        f"cg_extra={a.cg_extra if (sm is None or a.protect_cg) else 0}",   # absent in older strips: 0
                         "moments=" + ("frames" if a.frame_moments else "z" if a.moments else "none")]
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
                            f"states={sm.S}"] if sm is not None else [])
@@ -215,7 +215,7 @@ def main():
     tot["bytes_in"] = os.path.getsize(a.inp); tot["bytes_out"] = os.path.getsize(a.out)
     tot["size_ratio"] = tot["bytes_out"] / max(tot["bytes_in"], 1)
     tot["seconds"] = round(time.time() - t0, 1)
-    tot["timing"] = timing                     # wall seconds per phase (Speed_Profile_2026-12-04.md)
+    tot["timing"] = timing                     # wall seconds per phase
     tot["ds_removed"] = removed
     S.write_json(dict(stats=tot, provenance=prov), a.out + ".strip.json")
     print(json.dumps(tot, indent=1, default=str))

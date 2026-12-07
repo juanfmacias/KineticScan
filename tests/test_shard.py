@@ -1,6 +1,6 @@
 """--threads (kineticscan.shard): a sharded strip or regeneration writes the same records, in the same order, with
-the same counts, as one process. The state-model path (shards cut at 128-record chunks) is checked on real data in
-Spec_StateModel_AllContexts.md §13; here the default paths, on the stripregen fixture
+the same counts, as one process. The state-model path (shards cut at 128-record chunks) was checked on real data
+separately; here the default paths, on the stripregen fixture
 (aligned, coordinate-sorted, with supplementary records, so the workers' primary lookups are exercised too)."""
 import json
 import os

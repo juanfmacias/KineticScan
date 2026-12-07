@@ -1,8 +1,9 @@
-"""Correlated latent draws for regeneration (HG02486_2023Cells_Tests.md, H4a-AR).
+"""Correlated latent draws for regeneration (optional: stripregen.regenerate_record uses them only when
+given latent parameters).
 
 The regenerator draws stripped positions' z from the null law. v1 draws them independently; real residuals are
-correlated along the read (T1e: lag 1 about 0.19, lags 4-10 about 0.08). This module supplies a Gaussian latent g per
-strand and channel (IPD, PW), with g's autocorrelation a sum of AR(1) components plus white noise:
+correlated along the read (on HG02486: lag 1 about 0.19, lags 4-10 about 0.08). This module supplies a Gaussian
+latent g per strand and channel (IPD, PW), with g's autocorrelation a sum of AR(1) components plus white noise:
 
     g_t = sum_j x_jt + e_t,   x_j AR(1) with coefficient phi_j and variance w_j,   e_t ~ N(0, w0),
     w0 = 1 - sum_j w_j,       corr(g_t, g_t+k) = sum_j w_j phi_j^k.

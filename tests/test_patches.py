@@ -1,4 +1,4 @@
-"""Contract tests for the depth-native within-patch detector (SPEC.md §5).
+"""Contract tests for the depth-native within-patch detector.
 
 Each encodes expected behaviour of patches.py. Run:
     .venv/bin/python -m pytest tests/test_patches.py -q
@@ -116,7 +116,7 @@ def test_load_patches_groups_by_context():
 
 
 def test_score_patches_writes_expected_schema(tmp_path):
-    """End-to-end: produces the per-base table with the SPEC §9.1 columns,
+    """End-to-end: produces the per-base table with the documented columns,
     masks CpG cytosines, and recovers the implanted bump as a non-bulk call."""
     tsv = str(tmp_path / "patches.tsv.gz")
     _write_patches_fixture(tsv, n_mol=120)

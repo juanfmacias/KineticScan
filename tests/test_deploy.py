@@ -1,4 +1,4 @@
-"""Tagged code releases and the whole-BAM strip / regenerate wrappers (Spec_Release_Wrapper.md §3, 2026-11-28).
+"""Tagged code releases and the whole-BAM strip / regenerate wrappers.
 
 A test repository holding this KineticScan tree is tagged and frozen with deploy.freeze_code; the wrappers are run
 from that frozen export (a release run) against a model release whose training chemistry is the synthetic BAM's.

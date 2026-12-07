@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Export a tagged KineticScan tree into a read-only code release (Spec_Release_Wrapper.md §2.2, 2026-11-28).
+"""Export a tagged KineticScan tree into a read-only code release.
 
   freeze_code_release.py --tag kineticscan-v1.0.0 [--out DIR] [--python PATH]
 

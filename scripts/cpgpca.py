@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""CpG-window coding test (Spec_CpGWindow_PCA.md).
+"""CpG-window coding test: CpG-window kinetics coded on a PCA basis.
 
   cpgpca.py fit     --bam RAW.bam --model PREFIX --skip-records N --max-records M --out BASIS
       the basis from complete CpG windows (no methylation tags read). Writes BASIS.npz, BASIS.spectrum.tsv,
       BASIS.json.
   cpgpca.py score   --bam READS.bam --jasmine JAS.bam --model PREFIX --basis BASIS.npz --max-records M --out OUT
-      step 1: AUC of each of the first 16 PC scores for Jasmine's C+m call (ML >= 128) at the window's top C.
+      AUC of each of the first 16 PC scores for Jasmine's C+m call (ML >= 128) at the window's top C.
       The labels are used for this evaluation only. Writes OUT.auc.tsv, OUT.json.
   cpgpca.py rewrite --in READS.bam --out OUT.bam --model PREFIX --mode identity|precision|pca
                     [--basis BASIS.npz --k K --q 0.25 --redraw/--no-redraw --seed S] [--s STEP] --max-records M

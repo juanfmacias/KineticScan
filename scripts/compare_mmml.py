@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Per-read, per-position comparison of MM/ML between two BAMs holding the SAME reads in the SAME order
-(HG02486_2023Cells_Tests.md H4; methylation-specialist condition 5: never through pileup fractions).
+(read by read and position by position, never through pileup fractions).
 
   compare_mmml.py --a A.bam --b B.bam --label NAME --out OUT.json [--max-records N]
 

@@ -58,7 +58,7 @@ class CpGControlReport:
     spearman_oe_vs_z: float
     spearman_p: float
     strand_concordance_r: float
-    # detection floor (SPEC §8): the 5mC kinetic footprint in interpretable
+    # detection floor: the 5mC kinetic footprint in interpretable
     # IPD-fold terms = exp(mean log-IPD residual difference, bulk - island).
     delta_log_ipd: float = float("nan")
     ipd_fold: float = float("nan")
@@ -105,7 +105,7 @@ def collect_cpg_records(cm: _model.ContextModel, bam_path: str,
         oe, gc = islands.cpg_metrics(seq, window=window)
         isl = islands.is_island(oe, gc)
         # raw log-IPD residuals (context-controlled) in SEQ coordinates, for the
-        # IPD-fold detection floor (SPEC §8). Forward channel is SEQ-oriented;
+        # IPD-fold detection floor. Forward channel is SEQ-oriented;
         # reverse-stream index L-1-k maps to SEQ position k.
         r_fwd = np.full(rk.length, np.nan)
         r_rev = np.full(rk.length, np.nan)
@@ -144,7 +144,7 @@ def _meth_z(rec: CpGRecord) -> float:
 def _meth_resid(rec: CpGRecord) -> float:
     """Per-CpG raw log-IPD residual: mean of the two finite cytosine channels.
     In log space, so a bulk-minus-island difference exponentiates to an IPD
-    fold-change (the detection floor, SPEC §8)."""
+    fold-change (the detection floor)."""
     vals = [v for v in (rec.r_top_fwd, rec.r_bot_rev) if np.isfinite(v)]
     return float(np.mean(vals)) if vals else np.nan
 
@@ -200,7 +200,7 @@ def run_cpg_control(cm: _model.ContextModel, bam_path: str,
         bin_n.append(int(m.sum()))
         bin_mean.append(float(np.mean(mz[m])) if m.any() else float("nan"))
 
-    # detection floor (SPEC §8): bulk-minus-island difference of the raw
+    # detection floor: bulk-minus-island difference of the raw
     # context-controlled log-IPD residual, exponentiated to an IPD fold-change.
     mr = np.array([_meth_resid(r) for r in recs])
     isl_all = np.array([r.island for r in recs])
@@ -227,7 +227,7 @@ def run_cpg_control(cm: _model.ContextModel, bam_path: str,
 
 
 # ---------------------------------------------------------------------------
-# MM/ML-conditioned control (SPEC §7.3 / §10 --use-mm-ml)
+# MM/ML-conditioned control (cpg-control --use-mm-ml)
 #
 # The island-O/E control uses CpG-island-ness as a *proxy* for methylation, but
 # island-ness is entangled with GC composition -- and the parametric context

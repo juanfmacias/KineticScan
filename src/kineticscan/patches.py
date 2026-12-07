@@ -1,8 +1,8 @@
-"""Depth-native detector: within-patch empirical null (SPEC.md §3.2, §5.2-5.5).
+"""Depth-native detector: within-patch empirical null.
 
 At high depth the molecules co-covering one exact sequence context ARE a matched
 empirical null: no parametric k-mer model is needed where the pool is deep
-enough (SPEC §5.2). This module implements that path -- the complement to the
+enough. This module implements that path -- the complement to the
 parametric `model.py` fallback used where contexts are thin.
 
 Pipeline per (context, offset, strand, channel):
@@ -13,10 +13,9 @@ Pipeline per (context, offset, strand, channel):
      extreme tail taken from a scaled-Student-t empirical null fit across pools
      (reuse score.EmpiricalNull); BH-FDR across all (molecule x position) tests;
   4. damage vs systematic-modification split per position
-     (classify_recurrent_vs_sporadic, SPEC §5.5).
+     (classify_recurrent_vs_sporadic).
 
-Strand signatures (SPEC §6) and CpG masking (SPEC §7.2) reuse the rest of the
-package.
+Strand signatures and CpG masking reuse the rest of the package.
 """
 from __future__ import annotations
 
@@ -52,13 +51,14 @@ class PatchPool:
 #   context_offset  int   0..(W-1) position within the W-bp anchor
 #   base            char  the base at this offset (identical across molecules of
 #                         a match -> reconstructs the anchor context string)
-#   fi fp ri rp     num   DECODED frames (not codepoints; confirm per SPEC §14.2)
+#   fi fp ri rp     num   DECODED frames (not codec-V1 codepoints; confirm on
+#                         the input before trusting it)
 #   fn rn           int   complete passes per strand for the molecule
 #
 # Contract: fi/fp are SEQ-oriented; ri/rp are assumed already offset-aligned to
-# the anchor (the extractor corrected orientation per SPEC §2.4). If your
-# extractor did not, align before loading and confirm with the orientation
-# self-check (scripts/inspect_bam.py, SPEC §11.2).
+# the anchor (the extractor corrected the reverse channels' orientation). If
+# your extractor did not, align before loading and confirm with the orientation
+# self-check (scripts/inspect_bam.py).
 _REQUIRED_COLS = ("read_id", "context_offset", "base", "fi", "fp", "ri", "rp")
 
 
@@ -68,7 +68,7 @@ def _open_maybe_gzip(path: str):
 
 def load_patches(tsv_path: str, passes_from_bam: Optional[str] = None
                  ) -> Dict[str, List[PatchPool]]:
-    """Load a `patches` TSV (SPEC §3.2) into pools keyed by anchor context.
+    """Load a `patches` TSV into pools keyed by anchor context.
 
     Returns {context: [PatchPool, ...]} with one pool per
     (offset, strand, channel). `context` is the anchor base-string assembled
@@ -76,7 +76,7 @@ def load_patches(tsv_path: str, passes_from_bam: Optional[str] = None
     match's molecules by construction).
 
     fn/rn are taken from the TSV if present, else joined per molecule from
-    `passes_from_bam` (SPEC §3.2). If neither supplies them, pass weighting is
+    `passes_from_bam`. If neither supplies them, pass weighting is
     disabled (passes := 1) and a note is the caller's to surface.
     """
     rows: List[dict] = []
@@ -176,7 +176,7 @@ def fit_pass_law(y: np.ndarray, passes: np.ndarray
     Returns (mu, sigma1_sq, sigma0_sq) where mu = median(y) and
     Var(y | n) ~ sigma1_sq/n + sigma0_sq, fit by weighted regression of squared
     residuals on 1/n. A second pass winsorizes molecules whose standardized
-    residual exceeds 4 (the sparse modified/damaged tail, SPEC §5.2) and refits,
+    residual exceeds 4 (the sparse modified/damaged tail) and refits,
     so the law tracks the unmodified bulk. sigma0_sq is floored at 0.
     """
     y = np.asarray(y, dtype=float)
@@ -218,7 +218,7 @@ def fit_pass_law(y: np.ndarray, passes: np.ndarray
 
 def z_scores(pool: PatchPool, mu: float, s1: float, s0: float) -> np.ndarray:
     """Pass-weighted standardized residual per molecule:
-    z = (y - mu) / sqrt(s1^2/n + s0^2).  (SPEC §5.2)
+    z = (y - mu) / sqrt(s1^2/n + s0^2).
 
     `s1`/`s0` are standard deviations (sqrt of the variance-law terms returned by
     fit_pass_law)."""
@@ -230,7 +230,7 @@ def z_scores(pool: PatchPool, mu: float, s1: float, s0: float) -> np.ndarray:
 
 def leave_one_out_p(z: np.ndarray) -> np.ndarray:
     """Two-sided empirical p for each molecule from the pool's leave-one-out ECDF
-    of |z| (SPEC §5.3).
+    of |z|.
 
     p_i = #{ j != i : |z_j| >= |z_i| } / (N - 1): the fraction of *other*
     molecules at least as extreme. Well-calibrated when the pool is ~clean (the
@@ -268,7 +268,7 @@ def classify_recurrent_vs_sporadic(z: np.ndarray, damage_k: float = 4.0,
                                    tail_sd: float = 1.0
                                    ) -> Tuple[float, np.ndarray]:
     """Separate a systematic-modification mode from sparse damage outliers
-    (SPEC §5.5). Returns (pi_hat, sporadic_mask):
+    Returns (pi_hat, sporadic_mask):
 
       pi_hat        estimated modified fraction -- the *recurrent* mode. The
                     standardized residual z has a ~symmetric N(0,1)-like bulk by
@@ -320,7 +320,7 @@ def classify_recurrent_vs_sporadic(z: np.ndarray, damage_k: float = 4.0,
 
 def regress_out_methylation(pools: Dict[str, List[PatchPool]],
                             mm_ml) -> Dict[str, List[PatchPool]]:
-    """Condition on Revio MM/ML 5mC probabilities at CpG sites (SPEC §7.3).
+    """Condition on Revio MM/ML 5mC probabilities at CpG sites.
 
     `mm_ml` maps read_id -> {seq_pos: meth_prob in [0,1]}. At CpG-cytosine
     offsets we estimate the expected methylation kinetic shift by regressing the
@@ -364,7 +364,7 @@ def regress_out_methylation(pools: Dict[str, List[PatchPool]],
 
 def _cpg_cytosine_offsets(context: str) -> set:
     """Offsets of CpG cytosines in an anchor context: the top-strand C at k and
-    the bottom-strand C at k+1 (SPEC §2.4, §7.2). Both must be masked."""
+    the bottom-strand C at k+1. Both must be masked."""
     offs = set()
     s = context.upper()
     for i in range(len(s) - 1):
@@ -425,14 +425,14 @@ def score_patches(tsv_path: str, out_prefix: str,
                   mask_cpg: bool = True, min_depth: int = 30) -> None:
     """End-to-end depth-native scoring over a `patches` TSV.
 
-    Writes (SPEC §9):
+    Writes:
       <out_prefix>.perbase.tsv.gz   per (molecule x position) anomaly table
       <out_prefix>.context.tsv      per-(context, offset) summary
       <out_prefix>.stretches.bed    merged FDR-significant stretches per molecule
 
     CpG cytosines (both of each symmetric pair) are masked from the anomaly
-    output when mask_cpg (SPEC §7.2); strand signatures per SPEC §6; damage vs
-    systematic-modification calls per SPEC §5.5.
+    output when mask_cpg; strand signatures and damage vs systematic-modification
+    calls are reported per position.
     """
     pools = load_patches(tsv_path, passes_from_bam=passes_from_bam)
 
@@ -500,7 +500,8 @@ def score_patches(tsv_path: str, out_prefix: str,
         res = _PosResult(read_id=rid, context=ctx, offset=offset, base=base,
                          z_ipd_F=zf, z_pw_F=pwf, z_ipd_R=zr, z_pw_R=pwr,
                          is_cpg=is_cpg)
-        # never report an empirical p from a pool shallower than D_min (SPEC §12)
+        # never report an empirical p from a pool shallower than D_min (too
+        # few molecules for a meaningful ECDF)
         if depth_by.get((ctx, offset), 0) < min_depth:
             res.p = np.nan
         else:
@@ -577,8 +578,8 @@ def _write_context_summary(out_prefix: str, summ: List[dict]) -> None:
 
 def _write_stretches(out_prefix: str, rows: List[_PosResult], q_thresh: float,
                      mask_cpg: bool, max_gap: int = 2) -> None:
-    """Merge adjacent FDR-significant offsets per molecule into stretches
-    (SPEC §9.3), bridging gaps <= max_gap."""
+    """Merge adjacent FDR-significant offsets per molecule into stretches,
+    bridging gaps <= max_gap."""
     path = out_prefix + ".stretches.bed"
     by_read: Dict[str, List[_PosResult]] = {}
     for r in rows:

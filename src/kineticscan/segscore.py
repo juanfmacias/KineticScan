@@ -1,5 +1,5 @@
 """Slow SEGMENTS: runs of consecutive bases in one molecule-strand whose kinetics
-are slow throughout (Score_v2_chr20_HG01081_s4.md; Juan: "Call them as events").
+are slow throughout, called as events in their own right.
 
 The per-base tracks score each observation alone, so a run of 20 bases each at
 p ~ 1e-6 is never called, though no background molecule produces it. Here:
@@ -25,8 +25,8 @@ p ~ 1e-6 is never called, though no background molecule produces it. Here:
              call_segments). The reported extent merges the windows at
              p <= EXTENT_P inside significant tiles.
 
-IPD is primary (DECISIONS #9); PW is reported per segment (mean PW z) as a typing
-column, as are the other strand of the same molecule over the same span (#10) and
+IPD is the primary signal; PW is reported per segment (mean PW z) as a typing
+column, as are the other strand of the same molecule over the same span and
 how many OTHER molecules have a segment overlapping it (recurrent = site
 property; sporadic = molecule property).
 CG-context observations are dropped from the sequence (untrained expectation);
@@ -66,7 +66,7 @@ def molecule_z(model: M.ExpectedModel, o: Dict) -> Dict[str, np.ndarray]:
     offp = model.molecule_offset(o["ctx"][unc], o["y_pw"][unc], "pw")
     z = (o["y_ipd"] - off - mu) / np.sqrt(var)
     zp = (o["y_pw"] - offp - mup) / np.sqrt(varp)
-    cg = M.cg_mask(o["ctx"])                 # the training rule, +-A context (audit A3)
+    cg = M.cg_mask(o["ctx"])                 # the training rule, +-A context
     keep = (~cg) & np.isfinite(z)
     return dict(pos=o["pos"][keep], z=z[keep], zp=zp[keep])
 
@@ -169,7 +169,7 @@ def train_null(bam: str, ref: str, model_prefix: str, chroms: List[str], threads
     meta["windows_by_pass_bin"] = by_pass[:, :, 0].tolist()
     meta["stats"] = stats
     meta["model"] = model_prefix
-    meta["model_fingerprint"] = M.fingerprint(model_prefix)      # audit A4
+    meta["model_fingerprint"] = M.fingerprint(model_prefix)      # ties the null to this exact model
     return dict(meta=meta, S=S_all, hist=hist)
 
 
@@ -183,7 +183,7 @@ class SegNull:
     def __init__(self, prefix: str, model: "M.ExpectedModel" = None):
         with open(prefix + ".json") as fh:
             self.meta = json.load(fh)
-        # audit A4: refuse a null built for another (or a retrained) model
+        # refuse a null built for another (or a retrained) model
         if model is not None and self.meta.get("model_fingerprint") != model.fingerprint:
             raise ValueError(f"{prefix} was built for model {self.meta.get('model_fingerprint')!r}, "
                              f"not {model.fingerprint}; rebuild it (scripts/train_segnull.py)")

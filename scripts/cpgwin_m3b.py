@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""M3b of CpGWindow_M3b_LocalSpeedRemoved.md: CpG-window states with local polymerase speed removed.
+"""CpG-window states with local polymerase speed removed (a variant of cpgwin_mixture.py's two-state model,
+named m3 in the options and output keys below).
 
   cpgwin_m3b.py --bam RAW.bam --model PREFIX --nulllaw LAW.json --fit-skip K --fit-n N --test-skip K2 --test-n N2
                 --jasmine HELDOUT_JASMINE.bam --m3-params m3_iso.params.npz --out OUT [--iters 30 --tau 1e-3 --kmax 3]
@@ -7,7 +8,7 @@
 For isolated CpG windows (and the isolated-GpC specificity control): subtract each window's median residual per
 channel (its local speed), fit K = 1..kmax tied-variance states on the fit records without labels (MM/ML of RAW.bam
 are never read), and score the held-out records. Jasmine's C+m calls on the held-out records (a separate BAM made by
-Jasmine from exactly those records) are read only to evaluate the K = 2 states (F5), never to fit.
+Jasmine from exactly those records) are read only to evaluate the K = 2 states (criterion F5 in OUT.json), never to fit.
 Writes OUT.json, OUT.offsets.tsv, OUT.posterior.tsv, OUT.f5.tsv, OUT.kll.tsv, OUT.params.npz.
 """
 import argparse, json, os, sys
@@ -21,7 +22,8 @@ MOTIFS = ("CG", "GC")
 
 
 def collect(bam, model, law, skip, nmax, tau):
-    """Per motif: window data and per-window metadata; and the CG-free tested/flagged counts per pass bin (M3)."""
+    """Per motif: window data and per-window metadata; and the CG-free tested/flagged counts per pass bin
+    (as in cpgwin_mixture.py)."""
     import pysam
     parts = {m: [] for m in MOTIFS}; meta = {m: [] for m in MOTIFS}
     cgfree = np.zeros((len(PBINS), 2)); qnames = []

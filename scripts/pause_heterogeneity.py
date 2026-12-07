@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Is the pause excess on chr20:10-11 Mb regional, or carried by individual molecules?
-(Visualize_v2_HowItWorks_chr20_HG01081_s4: observed P(z>=4) 7-20% above the
-context prediction; per-molecule p <= x at 1.15-1.27x.)
+(On HG01081, observed P(z>=4) there is 7-20% above the context prediction;
+per-molecule p <= x at 1.15-1.27x.)
 
 For several regions, every CG-free v2 observation gets z, the pause-tail p, and
 its expected pause count in the band 4 <= z < 8 (pause-dominated; real events
@@ -11,7 +11,7 @@ on p, each ESTIMATED ON EVEN reference positions and EVALUATED ON ODD ones:
   molecule  theta per molecule-strand  (gamma-Poisson EB shrinkage)
   region    theta per 100 kb block, all molecules
   both      block theta x molecule theta relative to its block
-Writes TSVs for the ELN Rmd: calib.tsv (fraction p*theta <= x on odd
+Writes TSVs for the figures: calib.tsv (fraction p*theta <= x on odd
 positions, per region/method), molstrand.tsv, block.tsv, provenance.json.
 """
 import argparse, json, os, sys
@@ -34,7 +34,7 @@ def eb_alpha(K, E):
 def region_obs(bam, ref, model, chrom, start, end, rc):
     cols = {k: [] for k in ("ms", "pos", "n", "z", "p", "e_band", "offset")}
     names = {}
-    # audit A14/A1/A3: the library's per-strand arithmetic (molscore.strand_z) on whole
+    # the library's per-strand arithmetic (molscore.strand_z) on whole
     # reads, the training CG rule, and only positions inside [start, end)
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=3,
                               start_in_region=False, rcodes=rc, keep_censored=False, full_read=True):
@@ -70,7 +70,7 @@ def main():
     ap.add_argument("--regions", required=True, help="comma list chr:start-end")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
-    model = M.ExpectedModel(a.model, molpause=False)   # population tail only, as in the ELN entry
+    model = M.ExpectedModel(a.model, molpause=False)   # population tail only, as in the figures
     xs = np.logspace(-5, -1, 17)
     calib_rows, ms_rows, blk_rows, summ = [], [], [], {}
     keep_d = []

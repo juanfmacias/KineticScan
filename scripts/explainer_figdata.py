@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Figure data for the KineticScan aligned-track explainer: one TSV per panel
-(read by the ELN Rmd with fread), plus provenance.json.
+(for the figure scripts to read), plus provenance.json.
 
 Everything is computed from a real region with the trained models, so every
 panel is reproducible from (BAM, ref, models, region, commit):
@@ -23,7 +23,7 @@ import pysam
 def collect(bam, ref, model, chrom, start, end, rc, want=None):
     cols = {k: [] for k in ("mol", "pos", "strand", "n", "y", "mu", "sd", "z", "cg", "pi0", "zp", "p_slow")}
     names = {}
-    # audit A14/A1: the library's per-strand arithmetic (molscore.strand_z) on whole reads;
+    # the library's per-strand arithmetic (molscore.strand_z) on whole reads;
     # only positions inside [start, end) are kept
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=3,
                               start_in_region=False, rcodes=rc, keep_censored=False, full_read=True):
@@ -42,7 +42,7 @@ def collect(bam, ref, model, chrom, start, end, rc, want=None):
         cols["pi0"].append(model.slow_p(ctx, np.full(k, M.TAIL_T0), n) if model.tail else np.full(k, np.nan))
         cols["p_slow"].append(model.slow_p(ctx, sz["z"][inr], n) if model.tail else np.full(k, np.nan))
     if not names:
-        raise SystemExit(f"no clean observations in {chrom}:{start}-{end}")   # audit A15
+        raise SystemExit(f"no clean observations in {chrom}:{start}-{end}")   # fail clearly on an empty region
     out = {k: np.concatenate(v) for k, v in cols.items()}
     out["names"] = {v: k for k, v in names.items()}
     return out
@@ -84,7 +84,7 @@ def main():
     tc, tr = a.trace.split(":"); ts, te = map(int, tr.split("-"))
     d = collect(a.bam, a.ref, m2, tc, ts, te, rc)
     hits = [k for k, v in d["names"].items() if v == a.trace_read]
-    if not hits:                                   # audit A15
+    if not hits:
         raise SystemExit(f"--trace-read {a.trace_read} has no clean observations in {a.trace}")
     mi = hits[0]
     sel = d["mol"] == mi
@@ -99,7 +99,7 @@ def main():
     cand = [(int(((d["mol"] == m) & (d["strand"] == strand) & (d["pos"] >= ts) & (d["pos"] < te)).sum()), m)
             for m in np.unique(d["mol"]) if m != mi]
     cand.sort(reverse=True)
-    if not cand or cand[0][0] == 0:                # audit A15
+    if not cand or cand[0][0] == 0:
         raise SystemExit(f"no second molecule on strand {strand} in {a.trace} to compare with")
     m_o = cand[0][1]
     s2 = (d["mol"] == m_o) & (d["strand"] == strand) & (d["pos"] >= ts) & (d["pos"] < te)
@@ -147,7 +147,7 @@ def main():
                      v1_slow=[float(np.mean(D["v1"]["z"][~D["v1"]["cg"]] >= x)) for x in t],
                      v1_fast=[float(np.mean(D["v1"]["z"][~D["v1"]["cg"]] <= -x)) for x in t])
     meta = m2.tail["meta"]
-    # audit A14: the library's genome-wide survival and per-observation p, not a copy
+    # the library's genome-wide survival and per-observation p, not a copy
     F["tail"]["model_genome"] = m2.tail_survival(t).tolist()
     F["tail"]["z_star"] = meta["z_star"]; F["tail"]["genome_obs_vs_extrap"] = meta["observed_vs_extrapolated"]
     # calibration of per-molecule p: sitemodel.slow_p at the observed z (population pause tail)
@@ -162,7 +162,7 @@ def main():
         for line in fh:
             if line.startswith("##"):
                 continue
-            if line.startswith("#"):         # audit A14: columns by name, not by position
+            if line.startswith("#"):         # columns by name, not by position
                 H = {c: i for i, c in enumerate(line[1:].rstrip("\n").split("\t"))}
                 continue
             f = line.rstrip("\n").split("\t")

@@ -1,4 +1,4 @@
-"""MM/ML-conditioned 5mC control test (SPEC.md §7.3).
+"""MM/ML-conditioned 5mC control test.
 
 The synthetic meth-mode harness now emits Revio-style MM/ML 5mC tags alongside an
 implanted IPD bump at methylated cytosines. The MM/ML control must recover a

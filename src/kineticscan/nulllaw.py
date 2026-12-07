@@ -1,4 +1,5 @@
-"""Two-sided null law for IPD and PW z (strip/regenerate prerequisite, Design_v4 §4 rules 2-3 and §5).
+"""Two-sided null law for IPD and PW z (strip/regenerate prerequisite: the keep rule's p-values and
+the regeneration draws).
 
 The sitemodel's pause tail (fit_tail) calibrates only the SLOW side of IPD z, per context (rho), per pass bin and per
 strand (molpause). Stripping needs three more p-values, and regeneration needs the whole z law to draw from:
@@ -32,10 +33,10 @@ TAIL_TS = (3.0, 4.0, 5.0)
 BLOCK = 100_000
 ALPHAS = (1e-2, 1e-3, 1e-4, 1e-5)
 # coarse joint (z_ipd, z_pw) grid per pass bin, for the regenerator's joint draw (slow IPD and slow PW co-occur
-# 5-8x more than chance, NullLaw_v2ref_HG01081_s4.md)
+# 5-8x more than chance on HG01081)
 ZJ_EDGES = np.arange(-10.0, 20.0 + 0.25, 0.5)
 NJ = ZJ_EDGES.size - 1
-# H4a-SP3 F3: regeneration histograms stratified by each channel's expected log1p frames (mu + strand offset);
+# expectation strata: regeneration histograms stratified by each channel's expected log1p frames (mu + strand offset);
 # 0.25-wide bins from E_LO, the outer bins absorb the rest. Rows with fewer than MIN_E_ROW fall back to the pass bin.
 E_LO, E_W, NE = 2.0, 0.25, 16
 MIN_E_ROW = 2000
@@ -50,7 +51,8 @@ def empty_e(model: M.ExpectedModel) -> Dict[str, np.ndarray]:
 
 
 def accumulate_e(acc, nb: int, e_ipd, e_pw, zi, zp) -> None:
-    """Add z at positions with expectations e_ipd / e_pw (log1p frames, offset included) to the F3 histograms."""
+    """Add z at positions with expectations e_ipd / e_pw (log1p frames, offset included) to the
+    expectation-stratified histograms."""
     for ch, e, z in (("ipd", e_ipd, zi), ("pw", e_pw, zp)):
         np.add.at(acc[f"{ch}_e_hist"], (np.full(z.size, nb), ebin(e), _zbin(z)), 1)
 
@@ -80,7 +82,7 @@ def _zjbin(z):
 def accumulate(acc, model: M.ExpectedModel, o: Dict, sz: Dict, keep: np.ndarray, block: int = BLOCK,
                half: int = None) -> None:
     """Add one (read, strand) record (sitectx.iter_clean_obs) with its strand_z to acc. keep: positions to count.
-    half: force the fit/held-out half (whole-read fits split by record parity, NullLaw_v3); default: 100-kb
+    half: force the fit/held-out half (whole-read fits split by record parity); default: 100-kb
     reference blocks."""
     zi, zp = sz["z"], sz["z_pw"]
     use = keep & ~sz["cg"] & np.isfinite(zi) & np.isfinite(zp) & (o["pos"] >= 0)
@@ -151,7 +153,7 @@ def fit(acc: Dict, half: int = 0, min_tail: int = MIN_TAIL) -> Dict:
     if "joint" in acc:
         law["joint"] = acc["joint"].tolist()
         law["joint_edges"] = ZJ_EDGES.tolist()
-    if "ipd_e_hist" in acc:                                          # F3 strata: both halves, counts as is
+    if "ipd_e_hist" in acc:                                          # expectation strata: both halves, counts as is
         law["expect_strata"] = dict(e_lo=E_LO, e_w=E_W, ne=NE, min_row=MIN_E_ROW,
                                     **{ch: acc[f"{ch}_e_hist"].tolist() for ch in CHANNELS})
     for ch in CHANNELS:
@@ -251,7 +253,7 @@ def context_dispersion(acc: Dict) -> Dict:
 
 
 def ipd_slow_from_law(law: Dict) -> bool:
-    """v3 laws (fitted on whole reads, NullLaw_v3_WholeReads_HG01081.md) supply the keep rule's IPD-slow side too;
+    """Laws fitted on whole reads (ipd_slow == "law") supply the keep rule's IPD-slow side too;
     older laws leave it to the sitemodel's context pause tail (model.slow_p), so earlier strips reproduce."""
     return law.get("ipd_slow") == "law"
 
@@ -279,7 +281,7 @@ def load(model: M.ExpectedModel, path: str) -> Dict:
 
 
 class Sampler:
-    """Draws (z_ipd, z_pw) from the null law for regeneration (Design_v4 §5).
+    """Draws (z_ipd, z_pw) from the null law for regeneration.
 
     - z_ipd comes from the fine per-pass-bin marginal (the DZ grid, recovered from the stored slow survival).
     - z_pw is drawn conditionally: first its coarse 0.5-SD cell from the joint histogram row of z_ipd's coarse cell
@@ -306,7 +308,7 @@ class Sampler:
         self.joint_pooled = self.joint.sum(0)
         # fine PW bin -> coarse cell
         self.fine_to_coarse = _zjbin(zs + M.DZ / 2)
-        # H4a-SP3 F3: per (pass bin, expectation bin) fine pmfs; thin rows fall back to the pass-bin marginal
+        # expectation strata: per (pass bin, expectation bin) fine pmfs; thin rows fall back to the pass-bin marginal
         self.e = None
         es = law.get("expect_strata")
         if es is not None:
@@ -329,7 +331,7 @@ class Sampler:
 
     def draw(self, rng: np.random.Generator, nb: int, k: int, e=None):
         """k joint draws for one pass bin. Returns (z_ipd, z_pw).
-        e: optional (expected log1p IPD frames, expected log1p PW frames) per draw, offset included (H4a-SP3 F3);
+        e: optional (expected log1p IPD frames, expected log1p PW frames) per draw, offset included;
         needs a stratified law. Without it the draws and the rng stream are as before."""
         if e is not None:
             if self.e is None:
@@ -368,8 +370,8 @@ class Sampler:
         return self.lo[j] + frac * M.DZ
 
     def _draw_e(self, rng, nb, bi, bp):
-        """F3: z_ipd by inverse CDF from its (pass, expectation) row; z_pw from the joint row of z_ipd's coarse cell,
-        fine bin from the PW (pass, expectation) row inside that cell."""
+        """Stratified draw: z_ipd by inverse CDF from its (pass, expectation) row; z_pw from the joint row of z_ipd's
+        coarse cell, fine bin from the PW (pass, expectation) row inside that cell."""
         k = bi.size
         zi = np.empty(k); zp = np.empty(k)
         ui, up = rng.random(k), rng.random(k)

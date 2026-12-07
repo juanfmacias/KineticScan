@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Regenerate full kinetics on a stripped BAM (kineticscan.stripregen; Design_v4).
+"""Regenerate full kinetics on a stripped BAM (kineticscan.stripregen).
 
   regenerate_kinetics.py --in STRIPPED.bam --out REGEN.bam [--seed 0] [--model PREFIX] [--nulllaw FILE]
 
@@ -11,30 +11,31 @@ and the header gets a @PG line. Supplementary/secondary records get their primar
 through the SA tag; an indexed, coordinate-sorted input is needed for those). Writes REGEN.bam and
 REGEN.bam.regen.json.
 
-  [--release DIR]             (Spec_Release_Verify.md) open the model and laws from this frozen release
+  [--release DIR]             open the model and laws from this frozen release
                               (freeze_release.py), found by the sha256 the strip recorded; use it when the
                               recorded paths are gone. Every file opened is checked against the strip's sha256
-                              (strips made before 2026-11-26 recorded none: .regen.json says so).
+                              (strips made before checksums were recorded have none: .regen.json says so).
   [--allow-checksum-mismatch] regenerate even if a file differs from the strip's (recorded in .regen.json).
 
   [--threads N]               regenerate in N worker processes on contiguous record shards; same output.
-  [--latent ARLATENT.json --latent-mode uncond|cond]   (kineticscan.arlatent, H4a-AR)
+  [--latent ARLATENT.json --latent-mode uncond|cond]   (kineticscan.arlatent)
 Correlated draws along each strand through a Gaussian copula: "uncond" draws the latent from its prior, "cond"
 conditions it on the kept null-looking positions. Without --latent the draws are independent, exactly as before.
 
   [--regen-law auto|strip|FILE]
-                              auto (default; DECISIONS #13, #14): the F5 law beside the strip's law, fitted at the
+                              auto (default): the F5 law (per-strand standardized regeneration law) beside the
+                              strip's law, fitted at the
                               strip's pad/gap (LAW.json -> LAW.stripped_u.padPgapG.json, else LAW.stripped_u.json;
                               fit_nulllaw.py --population stripped --standardize-strands --pad P --gap G) with
                               --match-strand-frames --frame-rounds 4 (needs a strip with frame moments, the strip
-                              default). strip: draw from the strip's own law (the pre-F5 default). FILE: (H4a-SP F1)
+                              default). strip: draw from the strip's own law (the pre-F5 default). FILE: (F1)
                               draw from this stripped-population law. Flags and redraws always use the strip's law.
-  [--match-strand-moments]    (H4a-SP F2) map each strand's draws onto the strip's stored mean/SD of z (needs a
+  [--match-strand-moments]    (F2) map each strand's draws onto the strip's stored mean/SD of z (needs a
                               strip made with --moments).
-  [--match-strand-frames]     (H4a-SP4 F4) the same per-strand map, solved so each strand's regenerated frames have
+  [--match-strand-frames]     (F4) the same per-strand map, solved so each strand's regenerated frames have
                               the strip's stored frame mean/SD (needs a strip made with --moments --frame-moments).
                               Exclusive with --match-strand-moments. Solve fallbacks are counted in the JSON.
-  [--frame-rounds R]          (H4a-SP4b F4b, with --match-strand-frames) up to R rounds correcting the solve's
+  [--frame-rounds R]          (F4b, with --match-strand-frames) up to R rounds correcting the solve's
                               targets by the achieved stored-value moments (after redraws and codec); 1 = F4.
 """
 import argparse, json, os, sys, time
@@ -104,7 +105,7 @@ def main():
         if model.fingerprint != sp["fingerprint"]:
             sys.exit(f"model {model.fingerprint} is not the one this BAM was stripped with ({sp['fingerprint']})")
         sm = None
-        if "state_model" in sp:                       # Spec_StateModel_AllContexts.md: draws centred on stored states
+        if "state_model" in sp:                       # state-model strip: draws centred on stored states
             sm = SM.StateModel.load(sp["state_model"])
             if sm.fingerprint() != sp["state_fingerprint"]:
                 sys.exit(f"state model {sm.fingerprint()} is not the one this file was stripped with "
@@ -114,9 +115,9 @@ def main():
             if sp.get("moments", "frames") != "frames":
                 sys.exit(f"{a.inp} was stripped with moments={sp['moments']}: --regen-law auto needs frame moments; "
                          "pass --regen-law strip for draws from the strip's law")
-            # DECISIONS #14: prefer the F5 law fitted at this strip's own pad/gap (LAW.stripped_u.padPgapG.json),
+            # prefer the F5 law fitted at this strip's own pad/gap (LAW.stripped_u.padPgapG.json),
             # then the plain LAW.stripped_u.json; the tau/pad/gap check below refuses a mismatch either way.
-            # Spec_Release_Verify.md: a strip made since 2026-11-26 pins its F5 law in the @CO line
+            # a strip that records checksums also pins its F5 law in the @CO line
             cands = REL.f5_law_candidates(law_path, sp["pad"], sp["gap"])
             rl_path = pinned_rl if pinned_rl else REL.find_f5_law(law_path, sp["pad"], sp["gap"])
             if pinned_rl and not os.path.exists(pinned_rl):
@@ -130,7 +131,7 @@ def main():
         if auto and not regen_law.get("standardized"):
             sys.exit(f"--regen-law auto: {rl_path} is not a per-strand standardized (F5) law")
         if regen_law.get("standardized") and not (a.match_strand_moments or a.match_strand_frames):
-            sys.exit("a per-strand standardized law (H4a-SP5 F5) is a shape: it needs --match-strand-moments or "
+            sys.exit("a per-strand standardized law (F5) is a shape: it needs --match-strand-moments or "
                      "--match-strand-frames")
         if rl_path and regen_law.get("population") != "stripped":
             sys.exit(f"{rl_path} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
@@ -209,7 +210,7 @@ def main():
     timing["index_s"] = round(time.time() - t_idx, 1)
     tot["regenerated_fraction"] = tot["regenerated"] / max(tot["bases"], 1)
     tot["seconds"] = round(time.time() - t0, 1)
-    tot["timing"] = timing                     # wall seconds per phase (Speed_Profile_2026-12-04.md)
+    tot["timing"] = timing                     # wall seconds per phase
     S.write_json(dict(stats=tot, provenance=prov), a.out + ".regen.json")
     print(json.dumps(tot, indent=1, default=str))
 

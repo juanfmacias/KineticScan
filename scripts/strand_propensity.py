@@ -1,6 +1,5 @@
 #!/usr/bin/env python
-"""What makes a strand pause-prone? Tests (a)-(e) of
-Visualize_StrandPropensity_Hypotheses_HG01081_s4.Rmd §0
+"""What makes a strand pause-prone? Tests (a)-(e)
 (predictions committed before this was run).
 
 Per molecule-strand (CG-free, uncensored, v2 z with molecule normalization):
@@ -8,7 +7,7 @@ pause-band counts K (4 <= z < 8) and context expectation E (molpause.band_expect
 Propensity theta = posterior mean under the fitted molpause prior. Every test
 GROUPS a strand by theta on one 200-bp-block half and MEASURES on the other half.
 
-Outputs (TSV, read by the Rmd):
+Outputs (TSV, for the figures):
   strands.tsv     one row per molecule-strand: coords, passes, rq, read length,
                   np, speed offset, K/E per half, theta per half, theta by read-time half
   pairs.tsv       pairs of strands of DIFFERENT molecules overlapping >= MIN_OVL on the
@@ -34,7 +33,7 @@ WIN = 1000
 
 def strand_records(bam, ref, model, prior, chrom, start, end, rc, rqmap):
     A = model.A
-    # audit A14/A1/A3: the library's per-strand arithmetic (molscore.strand_z) on whole
+    # the library's per-strand arithmetic (molscore.strand_z) on whole
     # reads, the training CG rule, and only positions inside [start, end)
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=A, min_passes=3,
                               start_in_region=False, rcodes=rc, keep_censored=False, full_read=True):

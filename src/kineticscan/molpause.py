@@ -1,4 +1,4 @@
-"""Per-molecule pause propensity (Visualize_v2_HowItWorks + PauseHeterogeneity ELN entries).
+"""Per-molecule pause propensity.
 
 Real Revio data: molecule-strands differ ~14-fold (5th-95th percentile) in how often
 they pause at 4-8 SD. A molecule's tail at depth t is a MOLECULE-INDEPENDENT part,
@@ -6,7 +6,7 @@ which every molecule carries, plus a part proportional to its own pause rate:
 
     S_m(t) / S(t) = c(t) + (1 - c(t)) * theta_m        so   p_m(z) = p(z) * [c(z) + (1 - c(z)) theta_m]
 
-c(t) is fitted across deciles of theta (8 x 1 Mb, HG01081 s4): near 0 at 4 SD,
+c(t) is fitted across deciles of theta (8 x 1 Mb of HG01081): near 0 at 4 SD,
 about 0.2 at 6 and rising to 1 beyond about 8.5 (large events are not a property
 of the molecule). A power law theta^beta(t) was tried first. Held out, it
 over-shrank quiet molecules (1.43-1.52x too many small p) and, through Jensen on
@@ -99,7 +99,7 @@ def prior_from_halves(KA, EA, KB, EB):
     """Var(theta) from the cross-half covariance of ratios (returned as alpha = 1/Var
     for the record), and the within-molecule over-dispersion phi."""
     ok = (EA > 0) & (EB > 0)
-    if ok.sum() < 10:                    # audit A15: too little data for a prior
+    if ok.sum() < 10:                    # too little data for a prior
         raise ValueError(f"molpause: only {int(ok.sum())} molecule-strands have both halves; "
                          "use more or longer regions")
     m = (KA.sum() + KB.sum()) / (EA.sum() + EB.sum())
@@ -157,14 +157,14 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
     # beyond the last trusted point c -> 1 (the measured trend); from BAND[0] on
     # non-decreasing (a deeper tail cannot depend MORE on the molecule)
     c = raw.copy()
-    if not np.isfinite(c).any():         # audit A15: too few pause-band observations
+    if not np.isfinite(c).any():         # too few pause-band observations
         raise ValueError("molpause: too few pause-band observations to fit c(t)")
     last = int(np.flatnonzero(np.isfinite(c)).max())
     c[last + 1:] = 1.0
     c = np.clip(c, 0, 1)
     i0 = int(np.searchsorted(T_GRID, BAND[0]))
     c[i0:] = np.maximum.accumulate(c[i0:])
-    # decile table kept for the ELN figure
+    # decile table of observed/expected tail ratios, kept for plotting c(t)
     dec = [dict(decile=i + 1, theta=float(mth[i]),
                 ratio=[float(np.mean(zs[dg == i] >= t) / S_all[ti]) if S_all[ti] > 0 else None
                        for ti, t in enumerate(T_GRID)]) for i in range(10)]
@@ -173,7 +173,7 @@ def fit(groups: List[Dict[str, np.ndarray]], log=print) -> Dict:
                 t=T_GRID.tolist(), c=c.tolist(), c_raw=raw.tolist(), deciles=dec,
                 k_total=ktot, n_molecule_strands=len(groups), n_obs=int(zs.size),
                 theta_quantiles=np.quantile(K / np.maximum(E, 1e-9), [.05, .25, .5, .75, .95]).tolist())
-    # audit A18: the prior is centred at theta = 1 while its variance is measured
+    # the prior is centred at theta = 1 while its variance is measured
     # around the observed mean ratio m. That is harmless while m is about 1 (the
     # genome-wide tail defines 1); flag fits where the regions pause clearly more or
     # less than the genome
@@ -193,11 +193,11 @@ def collect_groups(bam, ref, model, chrom, start, end, rcodes):
     from . import sitectx as S
     from . import sitemodel as M
     out = []
-    # whole reads (audit A1): scoring estimates theta on the whole read, so the fit does too
+    # whole reads: scoring estimates theta on the whole read, so the fit does too
     for o in S.iter_clean_obs(bam, ref, chrom, start, end, A=model.A, min_passes=3,
                               start_in_region=False, rcodes=rcodes, keep_censored=False,
                               full_read=True):
-        cg = M.cg_mask(o["ctx"])                  # the training rule (audit A3)
+        cg = M.cg_mask(o["ctx"])                  # the training rule
         k = int((~cg).sum())
         if k < 20:
             continue
@@ -223,7 +223,7 @@ def json_safe(obj):
 
 def save(meta: Dict, prefix: str) -> str:
     """Write <prefix>.molpause.json, stamped with the model's fingerprint, so that
-    ExpectedModel refuses it for any other or retrained model (audit A4)."""
+    ExpectedModel refuses it for any other or retrained model."""
     from . import sitemodel as M
     meta = dict(meta, model_fingerprint=M.fingerprint(prefix))
     path = prefix + ".molpause.json"
@@ -241,8 +241,8 @@ def parse_regions(regions) -> List:
 
 
 def overlapping(regions_a, regions_b) -> List[str]:
-    """Pairs of regions (chrom:start-end, half-open) that share any base (audit A7:
-    held-out validation must not touch the regions the correction was fitted on)."""
+    """Pairs of regions (chrom:start-end, half-open) that share any base
+    (held-out validation must not touch the regions the correction was fitted on)."""
     A, B = parse_regions(regions_a), parse_regions(regions_b)
     return [f"{ca}:{sa}-{ea} overlaps {cb}:{sb}-{eb}" for ca, sa, ea in A for cb, sb, eb in B
             if ca == cb and sa < eb and sb < ea]

@@ -1,4 +1,4 @@
-"""Lesion spike-in evaluation (SPEC.md §11.6, CLI `spike-eval`).
+"""Lesion spike-in evaluation (CLI `spike-eval`).
 
 Given defined-lesion oligo standards sequenced with kinetics and a truth table
 of implant sites, report PER LESION TYPE:
@@ -6,7 +6,7 @@ of implant sites, report PER LESION TYPE:
   - kinetic footprint: mean |z_ipd| by offset around the lesion (shape, extent);
   - strand signature distribution at the lesion base.
 
-This is the ONLY route to per-lesion sensitivity claims (SPEC §8): without a
+This is the ONLY route to per-lesion sensitivity claims: without a
 spike-in, a lesion's detectability is "expected, unverified". The detector
 itself is reused unchanged -- this module only scores against ground truth.
 

@@ -1,4 +1,4 @@
-"""DEV ONLY. Spec_ConfidentWindow_RoundTrip.md §6: synthetic tests of scripts/dev/confident_window_regen.py.
+"""DEV ONLY. Synthetic tests of scripts/dev/confident_window_regen.py.
 The window assignment and strand pairing are window_state_coding's own (tested in test_window_state_coding.py);
 the 1,000-record real-data check compares the window counts with that script's extract."""
 import os, sys

@@ -1,4 +1,4 @@
-"""CpG-window coding (kineticscan.cpgpca; Spec_CpGWindow_PCA.md)."""
+"""CpG-window coding (kineticscan.cpgpca)."""
 import os
 import sys
 

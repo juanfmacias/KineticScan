@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tables for V5 of Spec_StateModel_AllContexts.md (the state model on held-out HG01081), from fit_statemodel.py
+"""Tables for the all-context state model scored on held-out reads, from fit_statemodel.py
 outputs. Reads only the fitted parameters and fit logs; no reads and no methylation tags.
 
 usage: statemodel_summary.py --fits PREFIX [PREFIX ...] --chosen MODEL_PREFIX --out DIR

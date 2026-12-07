@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Phase-0 data probe for a Revio HiFi uBAM (SPEC.md §14) + the orientation
-self-check (§11.2). Run this FIRST on real data and report the output.
+"""Phase-0 data probe for a Revio HiFi uBAM, plus the orientation
+self-check. Run this FIRST on real data and report the output.
 
     python scripts/inspect_bam.py READS.bam [--max-reads 5000]
 
@@ -129,7 +129,7 @@ def orientation_self_check(bam_path: str, max_reads: int, k: int = 3,
     # Correlation magnitude depends on signal strength (low on flat data), so
     # require BOTH: positive correlation and disagreement small vs the spread.
     ok = corr > 0.85 and mad < 0.05 and mad < 0.6 * max(spread, 1e-9)
-    print("== orientation self-check (SPEC §11.2) ==")
+    print("== orientation self-check ==")
     print(f"shared {k}-mers tested  : {len(keys)}")
     print(f"fwd vs rev context r   : {corr:.3f}   (real data should be >~0.97)")
     print(f"median |Δ| (log space) : {mad:.4f}   (expect < 0.05 and << context spread {spread:.4f})")

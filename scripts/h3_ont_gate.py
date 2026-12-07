@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""H3 of HG02486_2023Cells_Tests.md: the CpG gate against ONT truth (non-circular).
+"""The CpG gate against ONT truth (non-circular).
 
   h3_ont_gate.py --manifest tile_manifest.tsv --ont-dir DIR --ref REF.fa --out PREFIX
 
@@ -7,9 +7,9 @@ Inputs:
   * tile_manifest.tsv (region, npz): per-tile output of `cpg_control_aligned.py region` on the HiFi reads aligned to
     the sample's own diploid assembly. Per CpG (C position c, read strand) the npz holds the summed local contrast d
     (dsite_*) and the summed anchor z (site_*), over molecules.
-  * ONT labels: modkit bedMethyl from h3_ont_pileup.array.sbatch (--cpg --combine-strands --no-filtering), one
+  * ONT labels: modkit pileup bedMethyl (--cpg --combine-strands --no-filtering), one
     <contig>_<start>.bed.gz per window. Only the 5mC ('m') rows are used; 5hmC is reported separately.
-Labels (pre-registered, §0 and amendment 1-5): ONT coverage (Nvalid_cov) >= 10; methylated if 5mC fraction >= 0.8,
+Labels (fixed before the run): ONT coverage (Nvalid_cov) >= 10; methylated if 5mC fraction >= 0.8,
 unmethylated if <= 0.2; the middle is dropped. Statistic: methylated - unmethylated, matched on the CpG's 6-mer
 (c-2..c+3), per read strand, with CpG sites as the unit (site mean = sum / n over molecules). Pass: delta d > 0 with
 p < 1e-3 on each read strand. Anchor z is reported beside it.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Check a stripped BAM against its original before the original is deleted (Spec_Release_Verify.md §2.4).
+"""Check a stripped BAM against its original before the original is deleted.
 
   verify_stripped.py --orig ORIG.bam --stripped STRIPPED.bam [--release DIR] [--regen-records 200]
                      [--out STRIPPED.bam.verify.json] [--max-report 20]
@@ -14,7 +14,7 @@ Reads both files completely and checks:
      the kept IPD and PW values equal the original's at exactly those positions, in its encoding; an absent or
      empty strand is marked empty; no non-empty original strand is lost.
   4. files: model, strip law and F5 law resolve (recorded paths, else --release) and match the sha256 the strip
-     recorded. A strip without recorded checksums (made before 2026-11-26) fails this check.
+     recorded. A strip without recorded checksums (made before checksums were recorded) fails this check.
   5. regeneration: the first N stripped primary records with kinetics are regenerated in memory with the default
      recipe (F5, frame matching, 4 rounds); each gives fi/ri/fp/rp of the original lengths with kept positions
      equal to the original.
@@ -173,7 +173,7 @@ def regen_setup(sp, release, R):
     try:
         prefix, law_path, pinned, notes = REL.locate(sp, release)
         if not pinned:
-            R.fail("files", "the strip pins no F5 law (regen_law=none or a strip made before 2026-11-26)")
+            R.fail("files", "the strip pins no F5 law (regen_law=none, or a strip made before checksums were recorded)")
         rl_path = pinned or REL.find_f5_law(law_path, sp["pad"], sp["gap"])
         if rl_path is None:
             R.fail("files", "no F5 law found")

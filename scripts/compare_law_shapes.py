@@ -1,11 +1,12 @@
 #!/usr/bin/env python
-"""Shape of regeneration laws, each standardized by its own mean and SD (HG02486_2023Cells_Tests.md, H4a-SP5).
+"""Shape of regeneration laws, each standardized by its own mean and SD pooled against per-strand
+standardized.
 
   compare_law_shapes.py --model PREFIX --law NAME=LAW.json [--law ...] --out OUT.tsv
 
 Per law, channel and pass bin, from the fine marginal the Sampler draws from (uniform within a bin): mean, SD, the
 standardized quantiles at 0.001, 0.01, 0.99, 0.999 and the excess kurtosis. A per-strand standardized law (F5) is
-already a shape; the pooled law (F1) carries the spread of strand scales on top of it.
+already a shape; the law pooled over stripped positions (F1) carries the spread of strand scales on top of it.
 """
 import argparse, os, sys
 import numpy as np

@@ -1,11 +1,12 @@
-"""Frozen model releases and file checksums for strip and regenerate (Spec_Release_Verify.md, 2026-11-26).
+"""Frozen model releases and file checksums for strip and regenerate.
 
 A stripped BAM is only half a file: regeneration needs the site model (PREFIX.npz + PREFIX.json), the strip's null
-law and the F5 regeneration law. Before this module the strip @CO line named the model and strip law by absolute
-path, the model fingerprint covered only PREFIX.json, and the F5 law was found by file name at regeneration time.
+law and the regeneration law (a null law fitted on stripped positions, per-strand standardized; "f5" in function
+names). Before this module the strip @CO line named the model and strip law by absolute path, the model
+fingerprint covered only PREFIX.json, and the regeneration law was found by file name at regeneration time.
 
 Now:
-- strip records the full sha256 of every file regeneration will open, and pins the F5 law by path and sha256
+- strip records the full sha256 of every file regeneration will open, and pins the regeneration law by path and sha256
   (`checksum_items`);
 - regeneration opens the recorded files, or their copies in a release (`locate`), and refuses any file whose sha256
   differs from the recorded one (`check`);
@@ -51,7 +52,8 @@ def sha256(path: str, bufsize: int = 1 << 22) -> str:
 
 
 def f5_law_candidates(law_path: str, pad, gap) -> List[str]:
-    """DECISIONS #14: the F5 law fitted at the strip's own pad/gap beside the strip law, then the plain one."""
+    """Candidate regeneration laws, in order of preference: the one fitted at the strip's own pad/gap beside the
+    strip law, then the plain one."""
     stem = law_path[:-5] if law_path.endswith(".json") else law_path
     return [f"{stem}.stripped_u.pad{int(pad)}gap{int(gap)}.json", f"{stem}.stripped_u.json"]
 
@@ -119,7 +121,7 @@ def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, comm
         if law.get("model_fingerprint") != fp:
             raise ValueError(f"{nm} was fitted for model {law.get('model_fingerprint')}, not {fp}")
     if rl.get("population") != "stripped" or not rl.get("standardized"):
-        raise ValueError(f"{regen_law} is not an F5 law (population stripped, per-strand standardized)")
+        raise ValueError(f"{regen_law} is not a regeneration law (population stripped, per-strand standardized)")
     src = file_paths(model_prefix, strip_law, regen_law)
     os.makedirs(out_dir)
     files = []
@@ -169,7 +171,8 @@ def checksum_items(model_prefix: str, law_path: str, regen_law_path: Optional[st
 # ---------------- regenerate side ----------------
 def locate(sp: Dict, release: Optional[Dict] = None, model_arg: Optional[str] = None,
            law_arg: Optional[str] = None) -> Tuple[str, str, Optional[str], List[str]]:
-    """Where regeneration finds its files: (model prefix, strip law, pinned F5 law or None, notes).
+    """Where regeneration finds its files: (model prefix, strip law, pinned regeneration law or None,
+    notes).
     Explicit --model / --nulllaw win; then a release (by recorded sha256, or for strips without checksums by model
     fingerprint and file name); then the paths the @CO line records."""
     notes = []
@@ -202,7 +205,7 @@ def locate(sp: Dict, release: Optional[Dict] = None, model_arg: Optional[str] = 
 
 def check(sp: Dict, model_prefix: str, law_path: str, regen_law_path: Optional[str], allow: bool = False) -> Dict:
     """Compare the sha256 of every file regeneration opens with the one the strip recorded.
-    regen_law_path: the F5 law auto regeneration uses (None if an explicit law or the strip law is used).
+    regen_law_path: the regeneration law auto regeneration uses (None if an explicit law or the strip law is used).
     Returns {"status": "verified" | "not recorded in this strip" | "partly recorded" | "mismatch allowed", files}.
     Raises ChecksumMismatch on a difference unless allow."""
     paths = file_paths(model_prefix, law_path, regen_law_path)

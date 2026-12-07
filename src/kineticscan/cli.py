@@ -193,7 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("score-patches",
                         help="depth-native scoring over a pre-extracted patches "
-                             "TSV (within-patch empirical null, SPEC §3.2/§5.2)")
+                             "TSV (within-patch empirical null)")
     sp.add_argument("--patches", required=True,
                     help="patches TSV (.gz ok); see kineticscan.patches schema")
     sp.add_argument("--bam-for-passes", default=None,
@@ -203,7 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--q", type=float, default=0.05)
     sp.add_argument("--min-depth", type=int, default=30,
                     help="min molecules per (context,offset) to report an "
-                         "empirical p (SPEC §12; thinner pools get q=NA)")
+                         "empirical p (thinner pools get q=NA)")
     sp.add_argument("--no-mask-cpg", action="store_true",
                     help="do not mask CpG cytosines from the anomaly output")
     sp.set_defaults(func=cmd_score_patches)
@@ -220,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--use-mm-ml", action="store_true",
                    help="condition on Revio MM/ML 5mC calls: compare methylated "
                         "vs unmethylated cytosines at matched CpG context "
-                        "(GC-confound-free; SPEC §7.3)")
+                        "(GC-confound-free)")
     c.add_argument("--meth-thresh", type=float, default=0.5,
                    help="5mC probability threshold for methylated vs unmethylated "
                         "(default 0.5; only with --use-mm-ml)")
@@ -230,7 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     se = sub.add_parser("spike-eval",
                         help="per-lesion detectability/footprint vs a spike-in "
-                             "truth table (SPEC §11.6)")
+                             "truth table")
     se.add_argument("--bam", required=True)
     se.add_argument("--model", required=True)
     se.add_argument("--truth", required=True,

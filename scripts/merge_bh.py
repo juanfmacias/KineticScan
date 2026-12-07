@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Genome-wide BH across separately scored regions (audit A8; src/kineticscan/bhmerge.py).
+"""Genome-wide BH across separately scored regions (src/kineticscan/bhmerge.py).
 
 Usage:
   merge_bh.py --track molecules|sitepause|sites --manifest prefixes.txt --out OUT [--fdr 0.05]

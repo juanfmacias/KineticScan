@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Where does the regenerated per-read IPD spread come from? (HG02486_2023Cells_Tests.md, after H4a-AR)
+"""Where does the regenerated per-read IPD spread come from?
 
   regen_spread_diag.py --orig ORIG.bam --stripped STRIPPED.bam --regen REGEN.bam --model PREFIX --nulllaw LAW.json
                        --max-records N --out OUT

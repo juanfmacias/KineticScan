@@ -1,14 +1,14 @@
 #!/usr/bin/env python
 """*** DEV ONLY - NOT THE DEFAULT, NOT IN ANY RELEASE ***
 
-Spec_ConfidentWindow_RoundTrip.md (2026-12-02; Juan: "start building, but make sure this is clearly documented as a
-deviation from the default that is purely dev"). The last state before this code is tagged kineticscan-pre-confwin-dev.
+A confident-window round-trip test, documented as a deviation from the default that is purely for development. The
+last state before this code is tagged kineticscan-pre-confwin-dev.
 
-A deliberate deviation from the deployed recipe (DECISIONS #12-#15), for one test: regenerate the CpG windows whose
+A deliberate deviation from the deployed strip/regenerate recipe, for one test: regenerate the CpG windows whose
 ORIGINAL Jasmine 5mC likelihood is within t of 0 or 255 from a law for that end's state, so a Jasmine re-run can show
-whether those windows come back with the same likelihood. It reverses, for the test files only, Juan's 2026-11-24
-rule that CpG windows stay re-callable, and it cuts a Jasmine likelihood (spec §2, §9). It writes test BAMs only;
-it never writes a stripped file and there is no strip format.
+whether those windows come back with the same likelihood. It reverses, for the test files only, the rule that CpG
+windows stay re-callable, and it cuts a Jasmine likelihood. It writes test BAMs only; it never writes a stripped file
+and there is no strip format.
 
   confident_window_regen.py fitlaw-count --bam ORIG.bam --jasmine JAS.bam --model PREFIX --nulllaw LAW.json
                                          --skip-records K --max-records N --out TILE.npz [--fit-t 10]
@@ -16,7 +16,7 @@ it never writes a stripped file and there is no strip format.
   confident_window_regen.py apply --orig ORIG.bam --base REGEN.bam --jasmine JAS.bam --model PREFIX --nulllaw LAW.json
                                   --law LAW_PREFIX --t T --seed S --skip-records K --max-records N --out OUT.bam
 
-Windows and cells (spec §2-3):
+Windows and cells:
 - A window value is a value the default strip keeps for reason cg or margin (entropy_coding's CpG-window group),
   assigned to its nearest CpG C on the same kinetic strand, as window_state_coding.extract does. Values kept because
   tau flagged them, or as their padding, have other reasons and are never replaced.
@@ -39,7 +39,7 @@ import entropy_coding as E  # noqa: E402
 import window_state_coding as W  # noqa: E402
 from kineticscan import sitectx as S, sitemodel as M, cpgwin as C, stripregen as SR  # noqa: E402
 
-DEV_BANNER = "DEV ONLY: confident-window regeneration test (Spec_ConfidentWindow_RoundTrip.md); not a default output"
+DEV_BANNER = "DEV ONLY: confident-window regeneration test; not a default output"
 NOFF = C.K_HI - C.K_LO + 1                  # 26 offsets from the CpG C
 NBASE = E.NEB * E.NPB * E.NST               # 256 model-B cells without the CpG class
 LCELLS = NBASE * NOFF
@@ -252,8 +252,8 @@ def fitlaw_count(a):
 
 def tile_paths(path):
     """A count tile is a pair: PREFIX.npz (counts) and PREFIX.json (totals, provenance). `path` may be the prefix
-    or PREFIX.npz; both name the same pair. (Before 2026-12-04, --out X.npz wrote the totals to X.npz.json, which
-    fitlaw-aggregate then could not find: job 52195572. The reader still accepts that legacy name.)"""
+    or PREFIX.npz; both name the same pair. (Earlier versions, given --out X.npz, wrote the totals to X.npz.json,
+    which fitlaw-aggregate then could not find. The reader still accepts that legacy name.)"""
     base = path[:-4] if path.endswith(".npz") else path
     return base + ".npz", base + ".json"
 

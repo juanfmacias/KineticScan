@@ -1,12 +1,12 @@
 import sys, pathlib, tempfile, numpy as np, json
 import atexit, os, shutil
-_HERE = os.path.dirname(os.path.abspath(__file__))     # audit A16: works from any working directory
+_HERE = os.path.dirname(os.path.abspath(__file__))     # works from any working directory
 sys.path[:0] = [os.path.join(_HERE, "..", "src"), os.path.join(_HERE, "..", "tests")]
 _SCRATCH = os.environ.get("KS_TMPDIR", tempfile.gettempdir())   # set KS_TMPDIR to a directory compute nodes see
 
 
 def _tmpdir():
-    """A scratch directory removed when the script exits (audit A16: they used to be left behind)."""
+    """A scratch directory removed when the script exits (they used to be left behind)."""
     os.makedirs(_SCRATCH, exist_ok=True)
     d = tempfile.mkdtemp(dir=_SCRATCH)
     atexit.register(shutil.rmtree, d, True)

@@ -114,7 +114,7 @@ def test_residuals_are_lossless_on_raw_frames():
     assert r.dtype == np.uint16 and (C.unresidual(r, pred, 900) == frames).all()
 
 
-# --- M3b (CpGWindow_M3b_LocalSpeedRemoved.md) ---------------------------------------------------------------------
+# --- two-state EM with each window's local speed removed first (the m3b tests) -------------------------------------
 def _speed_and_state(m, rng, speed_share=0.1, speed=1.0, state_share=0.5, shift=1.5):
     """Windows with a planted local-speed state (all offsets slower, 1.45x variance) and an independent CpG-local
     state (IPD up at offsets 0..+2)."""
@@ -134,7 +134,7 @@ def test_m3b_finds_the_cpg_local_state_where_m3_locks_onto_speed():
     rng = np.random.default_rng(11)
     d, sp, st = _speed_and_state(20000, rng)
     m3 = C.posterior(d, C.fit_em(d, iters=40)) >= 0.5
-    # M3's split follows speed better than the planted CpG state
+    # the plain two-state EM's split follows speed better than the planted CpG state
     assert abs(np.corrcoef(m3, sp)[0, 1]) > abs(np.corrcoef(m3, st)[0, 1])
     dd = C.demean(d)
     assert dd["speed"].shape == (20000, 2)

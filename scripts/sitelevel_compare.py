@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Per-site 5mC from pb-CpG-tools, rebuilt files against the original (Spec_SiteLevel_pbCpG.md §4).
+"""Per-site 5mC from pb-CpG-tools, rebuilt files against the original.
 
   sitelevel_compare.py --pair LABEL:FIRST.combined.bed[.gz]:SECOND.combined.bed[.gz] ... --out PREFIX
 

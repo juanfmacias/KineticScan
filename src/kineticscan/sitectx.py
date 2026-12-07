@@ -1,23 +1,21 @@
 """Read-oriented sequence-context sampling from an ALIGNED HiFi BAM, and
 context-window selection for the per-site expected-kinetics model.
 
-Design: Design_v0_SiteLevel_SequenceExpectation.md
-(Juan, 2026-11-11: background = kinetics expected for the base's sequence
-context; the question is per SITE).
+The background is the kinetics expected for the base's sequence context; the
+question is asked per SITE.
 
 Observation = one molecule-strand's kinetics at one reference position. Strand
 labels follow pools.py: '+' is the molecule strand whose read sequence runs
 along reference+ (its IPD at ref pos r is p_ipd[q]); '-' is the other strand
 of the same molecule, measured at the flipped index L-1-q. The strand/index
-mapping is the one pools.py validated on real pbmm2 output (orientation check
-PASS, job 42423540); it is reused verbatim here.
+mapping is the one pools.py validated on real pbmm2 output (the orientation
+check passed); it is reused verbatim here.
 
 Contexts are stored in READ (synthesis) orientation of the measured strand:
 ctx[A + j] is the base j positions after the measured base along that strand's
 5'->3' direction. For '+' that is ref[r + j]; for '-' it is comp(ref[r - j]),
 i.e. revcomp(ref[r-A .. r+A]). Pooling the two strands into one context model
-is DECISIONS.md #6 (a context and its revcomp are the same kinetic
-environment); orienting by read keeps "upstream/downstream of the polymerase"
+is deliberate: a context and its revcomp are the same kinetic environment; orienting by read keeps "upstream/downstream of the polymerase"
 meaningful for an asymmetric window.
 
 An observation is kept only when the read matches the reference exactly over the
@@ -108,12 +106,12 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
     `in_region` marking the ones inside [start, end). Per-molecule quantities
     (speed offset, pause propensity) must be computed on the WHOLE read, as in
     training; clipping first made them depend on how the genome was chunked
-    (audit 2026-11-12: |dz| up to 2.1 in a 30 bp window).
+    (|dz| up to 2.1 in a 30 bp window).
 
-    context="reference" (default; every model before 2026-11-13): a position is
-    used only if its +-A window is an exact, ungapped match to the reference, and
-    ctx is the reference window. context="read" (strip/regenerate, Juan
-    2026-11-13, Design_v4 Q1): ctx is the read's own SEQ window (reverse-
+    context="reference" (default; also what every model that records no context
+    was trained with): a position is used only if its +-A window is an exact,
+    ungapped match to the reference, and ctx is the reference window.
+    context="read" (used by strip/regenerate): ctx is the read's own SEQ window (reverse-
     complemented for the '-' strand); a position is used if its +-A window lies
     inside the read and is all ACGT. Mismatches, insertions and soft clips are
     kept; `pos` is -1 where the base has no reference position. Training
@@ -212,7 +210,7 @@ def iter_clean_obs(bam_path: str, ref_fasta: str, chrom: str,
                 else:
                     qk, ik = qs, idx
                 cp = ipd[ik]
-                cens = cp == 255                  # right-censored (SPEC §2.3, §12)
+                cens = cp == 255                  # right-censored: codepoint 255 is the codec ceiling
                 if not keep_censored:
                     qk, ik, cp, cens = qk[~cens], ik[~cens], cp[~cens], cens[~cens]
                 if qk.size == 0:
@@ -246,7 +244,7 @@ def sample_region(bam_path: str, ref_fasta: str, chrom: str,
     Returns arrays: ctx (N, 2A+1) uint8, y_ipd/y_pw float32 (log1p frames),
     n uint8 (strand pass count, capped 255), strand int8 (+1/-1), pos int64
     (reference position), has_cg bool (window contains a CG dinucleotide in
-    read orientation; CpG is a control, not training data -- README/SPEC §7)."""
+    read orientation; CpG is a control, not training data -- see README)."""
     W = 2 * A + 1
     stats: Dict[str, int] = {}
     ctx_l, yi_l, yp_l, n_l, s_l, p_l = [], [], [], [], [], []
@@ -339,22 +337,24 @@ def split_by_block(pos: np.ndarray, block: int = 100_000, seed: int = 0) -> np.n
     """Train/test split by reference block so one site never sits on both
     sides (its molecules share a true value). Returns train mask.
     With seed=0 this is the parity of the block index: alternating blocks, not a
-    random split (2654435761 is odd; audit A18)."""
+    random split (2654435761 is odd). Kept as is: changing it would change
+    every trained model's train/test split."""
     b = pos // block
     h = (b * 2654435761 + seed) % 2**32
     return (h % 2) == 0
 
 
 # --------------------------------------------------------------------------- #
-# Provenance (role invariant: chemistry + ccs/basecaller + producing job)
+# Provenance: every output records chemistry, ccs/basecaller version and the
+# job that produced it
 # --------------------------------------------------------------------------- #
 CHEMISTRY_KEYS = ("READTYPE", "BINDINGKIT", "SEQUENCINGKIT", "BASECALLERVERSION", "FRAMERATEHZ")
 
 
 def provenance_scope() -> str:
     """The KineticScan tree whose state `kineticscan_dirty` reports: library,
-    scripts, tests and docs. Until the 2026-11-12 audit (A6) only src/kineticscan
-    was checked, so an edited script never marked its outputs dirty."""
+    scripts, tests and docs. Checking only src/kineticscan would let an edited
+    script produce outputs that are not marked dirty."""
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -383,7 +383,7 @@ def _file_sha256(path: str) -> str:
 
 
 def code_identity(root: Optional[str] = None) -> Dict:
-    """Which KineticScan code is running (Spec_Release_Wrapper.md §2.2, 2026-11-28).
+    """Which KineticScan code is running.
 
     A frozen code release (freeze_code_release.py) holds CODE_RELEASE.json with its tag, commit and the sha256 of
     every exported file; it is dirty if a listed file changed or went missing, or a file not listed was added

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Fit the all-context kinetic state model (Spec_StateModel_AllContexts.md, §2.4, V5).
+"""Fit the all-context kinetic state model (kineticscan.statemodel) and score it on held-out reads.
 
   fit_statemodel.py --bam RAW.bam --model SITEMODEL_PREFIX --out OUT --fit-skip K --test-skip K2
                     [--fit-records 10000 --test-records 2000 --states 1 2 3 4 --iters 60 --workers 8]

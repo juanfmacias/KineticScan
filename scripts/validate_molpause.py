@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Held-out check of the molpause correction: on regions NOT used to fit it, the
 per-molecule p with and without the correction, calibration (fraction p <= x / x)
-overall and within thirds of molecule pause propensity. Writes calib.tsv for the ELN Rmd.
+overall and within thirds of molecule pause propensity. Writes calib.tsv for the figures.
 
 Usage: validate_molpause.py --bam --ref --model PREFIX --regions ... --outdir DIR
 """
@@ -22,14 +22,14 @@ def main():
     m_off = M.ExpectedModel(a.model, molpause=False); m_on = M.ExpectedModel(a.model)
     if m_on.molpause is None:
         sys.exit("no <model>.molpause.json: fit it first (scripts/fit_molpause.py)")
-    # audit A7: held out means held out. Refuse regions that overlap the fit's.
+    # held out means held out. Refuse regions that overlap the fit's.
     fit_regions = ((m_on.molpause.get("provenance") or {}).get("params") or {}).get("regions")
     if fit_regions is None:
         sys.exit("molpause.json does not record its fit regions; cannot confirm the validation is held out")
     ov = MP.overlapping(a.regions, fit_regions)
     if ov:
         sys.exit("validation regions overlap the molpause fit regions:\n  " + "\n  ".join(ov))
-    compat = M.check_compatible(m_on, S.bam_read_groups(a.bam)[0], 3, a.allow_model_mismatch)  # audit A5
+    compat = M.check_compatible(m_on, S.bam_read_groups(a.bam)[0], 3, a.allow_model_mismatch)
     os.makedirs(a.outdir, exist_ok=True)
     xs = np.logspace(-6, -1, 21)
     rows, summ = [], {}
@@ -41,7 +41,7 @@ def main():
         for tag, m in (("before", m_off), ("after", m_on)):
             ob = MS.molecule_obs(a.bam, a.ref, m, chrom, s, e, rcodes=rc)
             res[tag] = MS.finalize(ob) if ob else None
-        if res["after"] is None:                  # audit A15: a region with no clean data
+        if res["after"] is None:                  # a region with no clean data
             summ[reg] = dict(note="no clean observations in region")
             print(reg, json.dumps(summ[reg]), flush=True)
             continue

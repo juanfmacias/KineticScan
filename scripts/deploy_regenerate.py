@@ -1,6 +1,5 @@
 #!/usr/bin/env python
-"""Regenerate full kinetics for one whole stripped BAM with the deployed recipe and check the result
-(Spec_Release_Wrapper.md §2.3, 2026-11-28).
+"""Regenerate full kinetics for one whole stripped BAM with the deployed recipe and check the result.
 
 Usage (normally through `ks-deploy regenerate STRIPPED.bam OUTDIR [--seed S]`):
   deploy_regenerate.py STRIPPED.bam OUTDIR [--seed S] [--release DIR | --releases-root DIR] [--threads N]

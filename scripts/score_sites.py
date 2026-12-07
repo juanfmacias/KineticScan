@@ -36,14 +36,14 @@ def main():
     chrom, rng = a.region.split(":"); start, end = (int(v.replace(",", "")) for v in rng.split("-"))
     model = M.ExpectedModel(a.model)
     compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], a.min_passes,
-                                a.allow_model_mismatch)                       # audit A5
+                                a.allow_model_mismatch)
     prov = S.provenance(a.bam, dict(model=a.model, region=a.region, min_passes=a.min_passes,
                                      min_depth=a.min_depth, compatibility=compat,
-                                     **M.model_provenance(model)))            # audit A4
+                                     **M.model_provenance(model)))
     res = SC.score_region(a.bam, a.ref, model, chrom, start, end, a.min_passes, a.min_depth)
     s, info = res["sites"], res["info"]
     if s is None or not np.isfinite(s["p"]).any():
-        # audit A15: nothing testable (no reads, or too few sites for a null). Write the
+        # nothing testable (no reads, or too few sites for a null). Write the
         # outputs anyway, with the reason, instead of crashing
         path = a.out + ".sites.tsv.gz"
         if s is None:
@@ -110,7 +110,7 @@ def main():
            f"tau2_ipd={info['tau2_ipd']:.5g} tau2_pw={info['tau2_pw']:.5g} "
            f"null center={info['null_center']:.4g} scale={info['null_scale']:.4g} df={info['null_df']}",
            "cg_context=1 sites are scored against an UNTRAINED expectation and excluded from tau2/null/BH; "
-           "they are not modification calls (methylation calls belong to methylation-specialist)"]
+           "they are not modification calls (methylation calling is a separate tool's job)"]
     n = SC.write_sites(res, chrom, rc, model, a.out + ".sites.tsv.gz", hdr)
     info["n_written"] = n
     S.write_json(dict(info=info, provenance=prov), a.out + ".json")

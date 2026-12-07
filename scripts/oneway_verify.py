@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""OneWay_Loss.md check: are the hybrid call files identical to the real ones (record by record MM/ML), and do the
+"""One-way 5mC loss check: are the hybrid call files identical to the real ones (record by record MM/ML), and do the
 hybrids' kinetics really differ from the original's (so identical calls are not identical inputs)?
 
   oneway_verify.py --pairs NAME:A_CALLS:B_CALLS [...] --kin NAME:HYBRID:ORIG [...] [--kin-records 2000] --out OUT
@@ -8,7 +8,7 @@ Per call pair and modification (C+m, A+a, ...): records identical / differing, s
 differs or that are present in only one file. Per kinetics pair (first
 --kin-records primary records): strands, strands whose fi/ri (and fp/rp) arrays differ, positions differing, and
 whether the per-strand multiset of values is equal. Writes OUT.json.
-Lattice_Snap.md adds, per call pair and modification, over the shared sites ("b minus a", p = (ML + 0.5) / 256):
+Also, per call pair and modification, over the shared sites ("b minus a", p = (ML + 0.5) / 256):
 shift_p = mean (p_b - p_a) and shift_called = (up - down) / n (flips across ML 128), each with a read-clustered SE
 (ratio estimator, as in mmml_direction.py).
 """

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Stage 1 of PadGap_Sweep.md: how far a flagged anomaly's kinetic signature extends, and what each (pad, gap)
+"""Pad/gap sweep, measurement only: how far a flagged anomaly's kinetic signature extends, and what each (pad, gap)
 keep rule costs in bytes. No regeneration; MM/ML are not read.
 
   padgap_sweep.py --bam ORIG.bam --model PREFIX --nulllaw LAW.json --skip-records K --max-records N --out OUT

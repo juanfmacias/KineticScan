@@ -1,4 +1,4 @@
-"""Two-sided IPD/PW null law (kineticscan.nulllaw; strip/regenerate prerequisite, Design_v4)."""
+"""Two-sided IPD/PW null law (kineticscan.nulllaw; strip/regenerate prerequisite)."""
 import importlib.util
 import json
 import os

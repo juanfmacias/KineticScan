@@ -72,7 +72,7 @@ def scope_masks(rec, model):
         _, ok = CP.windows(so[0], so[1], p, L)
         p = p[ok]
         # C-11..C+12 on each strand (own coordinates): exactly what today's default keeps for a CpG (the
-        # +-A context contains the CG, i.e. C-9..C+10, widened by cg_extra 2). Until 2026-11-25 this was C-12..C+12,
+        # +-A context contains the CG, i.e. C-9..C+10, widened by cg_extra 2). An earlier version used C-12..C+12,
         # one base wider than the default keeps, which put regenerated C-12 positions "inside".
         offs = np.arange(-W_LO, W_HI + 1)
         for j, c in enumerate((p, L - 2 - p)):

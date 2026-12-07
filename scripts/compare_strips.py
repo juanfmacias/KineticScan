@@ -1,10 +1,11 @@
 #!/usr/bin/env python
-"""Two strips of the same input are identical except for the Xm moments (HG02486_2023Cells_Tests.md H4a-SP F2).
+"""Two strips of the same input are identical except for the Xm moments (per-strand z moments, F2).
 
   compare_strips.py --a STRIP_A.bam --b STRIP_B.bam --out OUT.json
 
 Every record: same name and flag, same Xf/Xr/Xi/Xj/Xp/Xq/Xs, same first five Xm values per strand (float32 exact),
-and the same F2 z moments (Xm 6-9, NaN-aware) when both strips have them (H4a-SP4: an F4 strip against an F2 one).
+and the same F2 z moments (Xm 6-9, NaN-aware) when both strips have them (so a strip that also stores
+frame moments, F4, can be checked against one that does not).
 Exits 1 on the first difference. Writes OUT.json (records, strands with moments, strands with NaN moments).
 """
 import argparse, os, sys

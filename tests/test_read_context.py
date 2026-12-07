@@ -1,4 +1,4 @@
-"""Read-sequence context (strip/regenerate, Design_v4 Q1, Juan 2026-11-13): sitectx.iter_clean_obs(context="read")
+"""Read-sequence context (strip/regenerate): sitectx.iter_clean_obs(context="read")
 takes ctx from the read's own SEQ instead of the reference."""
 import os
 import sys

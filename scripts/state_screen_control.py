@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""StateScreen_CGfree_6mer.md, "Anchoring control": is each core's second state tied to the core sequence?
+"""Anchoring control for state_screen.py: is each core's second state tied to the core sequence?
 
   state_screen_control.py --bam RAW.bam --model PREFIX --screen SCREEN.cores.tsv --out OUT --fit-skip K --test-skip K2
                           [--max-records 10000 --cap 5000 --sets 20 --q 0.005 --iters 30 --seed 0 --workers 8]

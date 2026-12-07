@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Along-read correlation of kinetics residuals: the design input for correlated regeneration draws
-(HG02486_2023Cells_Tests.md, H4a-AR).
+(kineticscan.arlatent).
 
   kinetics_acf.py --bam READS.bam --model PREFIX --nulllaw LAW.json --skip-records K --max-records N --out PREFIX
 

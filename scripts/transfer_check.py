@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""Does a read-context model (and its null law) describe ANOTHER library? (HG02486_2023Cells_Tests.md H1, criteria
-pre-registered.) Works on unaligned or aligned BAMs: every primary record, both strands, through the same per-strand
+"""Does a read-context model (and its null law) describe ANOTHER library? (Criteria fixed
+before the run.) Works on unaligned or aligned BAMs: every primary record, both strands, through the same per-strand
 code strip uses (stripregen.strand_obs), so it needs no reference.
 
   transfer_check.py --bam READS.bam --model PREFIX --out OUTPREFIX [--max-records N] [--min-passes K]

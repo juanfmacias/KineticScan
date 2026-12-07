@@ -69,8 +69,8 @@ def test_sporadic_events_type_as_one_strand_nonrecurrent(scored):
 
 def test_censored_kept_flagged_not_tested(tmp_path):
     # Capped IPD is reported and flagged, but not tested: training never sees capped
-    # values, so no trained background covers them (audit 2026-11-12; this test
-    # previously asserted they were called, which baked the invalid p in).
+    # values, so no trained background covers them (an earlier version of this test
+    # asserted they were called, which baked the invalid p in).
     truth = []
     bam, fa, rc = make_aligned_bam(tmp_path, A=A, mu_ipd=mu_ipd, kappa_ipd=kappa, a=0.4, b=0.02,
                                    mu_pw=mu_pw, n_reads=120, seed=41,

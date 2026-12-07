@@ -30,9 +30,9 @@ def main():
     a = ap.parse_args()
     chrom, rng = a.region.split(":"); start, end = (int(v.replace(",", "")) for v in rng.split("-"))
     model = M.ExpectedModel(a.model)
-    null = SG.SegNull(a.model + ".segnull", model)          # refuses a null built for another model (A4)
+    null = SG.SegNull(a.model + ".segnull", model)          # refuses a null built for another model
     compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], a.min_passes,
-                                a.allow_model_mismatch)     # audit A5
+                                a.allow_model_mismatch)
     prov = S.provenance(a.bam, dict(model=a.model, segnull=a.model + ".segnull", region=a.region,
                                     min_passes=a.min_passes, fdr=a.fdr, scales=list(SG.SEG_W),
                                     cap=SG.CAP, tile=SG.TILE, stride=SG.STRIDE, extent_p=SG.EXTENT_P,

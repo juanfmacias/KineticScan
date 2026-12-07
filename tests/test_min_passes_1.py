@@ -1,5 +1,5 @@
-"""Models trained down to 1 pass (strip/regenerate v2, Juan 2026-11-13: "Train to 1 pass"). Each model carries its own
-pass bins; min_passes = 3 must give exactly the bins every earlier model used, so old models are unchanged."""
+"""Models trained down to 1-pass strands (strip/regenerate v2), so every strand can be stripped. Each model carries
+its own pass bins; min_passes = 3 must give exactly the bins every earlier model used, so old models are unchanged."""
 import importlib.util
 import json
 import os

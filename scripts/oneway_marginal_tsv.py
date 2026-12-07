@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""OneWay_Loss.md: hybrid_kinetics.py's PREFIX.marginal.npz as TSVs for the figures (no BAM is read).
+"""One-way 5mC loss check: hybrid_kinetics.py's PREFIX.marginal.npz as TSVs for the figures (no BAM is read).
 
   oneway_marginal_tsv.py --npz PREFIX.marginal.npz --out OUT
 

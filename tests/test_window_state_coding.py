@@ -1,4 +1,4 @@
-"""Spec_WindowState_Coding.md §5: synthetic tests of scripts/window_state_coding.py (no BAM needed for `run`)."""
+"""Synthetic tests of scripts/window_state_coding.py (no BAM needed for `run`)."""
 import json, os, sys
 import numpy as np
 import pytest

@@ -1,6 +1,6 @@
 """Per-molecule scoring against the sequence-context expectation.
 
-The real-data site scan (Score_v1_chr20_HG01081_s4.md) found the slow tail is
+A site-level scan of real data (chr20, HG01081) found the slow tail is
 mostly ONE slow molecule at a site, not every molecule: sporadic events
 (damage, pauses). A pooled site mean dilutes those. Here every clean
 observation is tested on its own:
@@ -18,20 +18,20 @@ not depend on how the genome is chunked.
 p-values. With a v2 model (pause tail): one-sided slow,
 p = P(Z >= z | context, passes) * [c(z) + (1 - c(z)) theta]  (molpause, when
 fitted), BH over the testable observations of the call. With a v1 model: the
-scaled-t empirical null of DECISIONS #3, two-sided (kept for comparison).
+scaled-t empirical null, two-sided (kept for comparison).
 BH runs per call (region): q depends on the region's size; a genome-wide FDR
 needs the p column of all regions pooled.
 
-Censoring (SPEC §2.3/§12): IPD at codepoint 255 (952 frames) is right-censored.
+Censoring: IPD at codepoint 255 (952 frames) is right-censored.
 Such observations are KEPT in the output and flagged, but NOT tested: training
 excludes capped values, so the trained pause tail has no support for them and
-their p would not be a valid p (audit 2026-11-12; on HG01081 s4, 1 in 10M).
+their p would not be a valid p (on HG01081, 1 observation in 10M is capped).
 
 CG: observations with a CG anywhere in the +-A context (sitemodel.cg_mask, the
 same rule as training) are scored and flagged, and excluded from BH (untrained
 expectation; CpG is a control only).
 
-Each event also reports what DECISIONS #10 types it by: whether the SAME
+Each event is also typed by two properties: whether the SAME
 molecule's other strand is also slow at that reference position
 (both-strand = modification-like, one-strand = damage-like), and how many
 OTHER molecules at the same (pos, strand) are also hits (recurrent = site
@@ -53,13 +53,13 @@ from .score import EmpiricalNull, benjamini_hochberg
 
 def strand_z(model: M.ExpectedModel, o: Dict) -> Dict[str, np.ndarray]:
     """Per-base quantities for ONE (read, strand) record of sitectx.iter_clean_obs,
-    computed exactly as the molecule track computes them (audit A14: diagnostics
-    used to copy this arithmetic):
+    computed exactly as the molecule track computes them (diagnostics call this
+    instead of copying the arithmetic):
     - offset: the molecule-strand speed offset (v2), on uncensored observations;
-      pass the whole read (iter_clean_obs full_read=True, audit A1);
+      pass the whole read (iter_clean_obs full_read=True);
     - y: log IPD minus the offset; mu, sd: expectation and expected SD;
     - z, resid, z_pw;
-    - cg: the training CG rule (sitemodel.cg_mask, audit A3); n: passes per base."""
+    - cg: the training CG rule (sitemodel.cg_mask); n: passes per base."""
     k = o["pos"].size
     n = np.full(k, o["n"], float)
     mu, var = model.expected(o["ctx"], n, "ipd")
@@ -132,7 +132,7 @@ MIN_NULL_OBS = 200
 
 
 class _NoNull:
-    """Stand-in when a region is too small to fit the scaled-t null (audit A15)."""
+    """Stand-in when a region is too small to fit the scaled-t null."""
     center = scale = df = float("nan")
 
     def two_sided_p(self, z):
@@ -140,7 +140,7 @@ class _NoNull:
 
 
 def empty_result(fdr: float, note: str) -> Dict:
-    """What score_region returns for a region with no clean observations (audit A15)."""
+    """What score_region returns for a region with no clean observations."""
     info = dict(n_obs=0, n_testable=0, n_cg=0, n_censored=0, n_censored_testable=0, hits=0,
                 hits_slow=0, hits_fast=0, hits_censored=0, tail_slow_gt4=0, tail_fast_lt4=0,
                 null_center=None, null_scale=None, null_df=None, fdr=fdr, note=note,
@@ -158,11 +158,11 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
     (v1): the symmetric scaled-t empirical null, two-sided (v0 behaviour)."""
     z = ob["z_ipd"]
     body = (~ob["cg"]) & (~ob["censored"]) & np.isfinite(z)
-    # audit A15: the scaled-t null (v1 p, mirror diagnostics) needs a body to fit;
+    # the scaled-t null (v1 p, mirror diagnostics) needs a body to fit;
     # tiny regions get no null instead of a crash (v2 p does not use it)
     null = EmpiricalNull.fit(z[body]) if body.sum() >= MIN_NULL_OBS else _NoNull()
     # censored IPD (952-frame cap) is reported but NOT tested: training never saw
-    # capped values, so the trained tail does not cover them (audit 2026-11-12)
+    # capped values, so the trained tail does not cover them
     test = (~ob["cg"]) & np.isfinite(z) & (~ob["censored"])
     p = np.full(z.size, np.nan)
     tail_model = "p_slow" in ob
@@ -173,8 +173,8 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
     q = benjamini_hochberg(p)
     hit = np.isfinite(q) & (q <= fdr)
 
-    # Typing (DECISIONS #10). Keys: molecule x position (both strands), and
-    # position x strand (all molecules).
+    # Typing: other strand of the same molecule, and recurrence across molecules.
+    # Keys: molecule x position (both strands), and position x strand (all molecules).
     other_strand_z = np.full(z.size, np.nan)
     key_ms = ob["mol"].astype(np.int64) * (1 << 34) + ob["pos"] * 2 + (ob["strand"] > 0)
     order = np.argsort(key_ms)
@@ -191,7 +191,7 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
                site_depth=site_depth[inv], site_hits=site_hits[inv])
     sites = None
     if tail_model:
-        # site-level pause excess: molecules beyond T0 at a (pos, strand) vs the
+        # site-level pause excess: molecules beyond TAIL_T0 at a (pos, strand) vs the
         # number the context's pause rate predicts (Poisson upper tail).
         from scipy.stats import poisson
         exc = test & (z >= M.TAIL_T0)
@@ -217,7 +217,7 @@ def finalize(ob: Dict[str, np.ndarray], fdr: float = 0.05) -> Dict:
                 tail_slow_gt4=int((test & (z > t)).sum()),
                 tail_fast_lt4=int((test & (z < 2 * null.center - t)).sum()),
                 fdr=fdr, p_kind="pause-tail one-sided" if tail_model else "scaled-t two-sided",
-                # audit A8: q is BH within this call; p_ecdf lets bhmerge pool regions exactly
+                # q is BH within this call; p_ecdf lets bhmerge pool regions exactly
                 bh_scope="this call (region)", p_ecdf=BHM.p_ecdf(p[test]),
                 p_ecdf_edges="bhmerge.P_EDGES (10**arange(-30, 0, 0.25))")
     if sites is not None:

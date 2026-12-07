@@ -1,16 +1,17 @@
-"""Strip and regenerate HiFi kinetics (Design_v4_StripRegenerate.md).
+"""Strip and regenerate HiFi kinetics.
 
 Strip keeps the original kinetics only where the read-context model does not explain them. Everything else is
-removed, and can be regenerated later as draws from the model. Decisions (Juan, 2026-11-13):
-  - Q1: context comes from the read's own sequence, so this works on unaligned and aligned BAMs and needs no
+removed, and can be regenerated later as draws from the model. Design choices:
+  - Context comes from the read's own sequence, so this works on unaligned and aligned BAMs and needs no
     reference.
-  - Q3: fi/ri/fp/rp are removed. Kept values go into sparse end-user tags, and the @RG DS kinetics keys are
+  - fi/ri/fp/rp are removed. Kept values go into sparse end-user tags, and the @RG DS kinetics keys are
     removed, so a stripped BAM declares itself kinetics-free.
-  - Q4: supplementary/secondary records' kinetics are dropped WHEN their primary is in the same input with identical
+  - Supplementary/secondary records' kinetics are dropped WHEN their primary is in the same input with identical
     arrays (checked at strip time through the SA tag); otherwise (a slice or a filtered BAM without the primary)
-    the record is stripped like a primary, so nothing is lost. Found on the first real-data slice, 2026-11-13.
-  - Q5: ±10 CG mask (the model's own cg_mask); strip_record(cg_extra=) widens the kept margin, and the CLI
-    default is 2, i.e. ±12 (DECISIONS #12, 2026-11-18). Overview of the whole track: KineticScan/COMPRESSION.md.
+    the record is stripped like a primary, so nothing is lost. Real slices do contain such orphan records.
+  - ±10 CG mask (the model's own cg_mask); strip_record(cg_extra=) widens the kept margin, and the CLI
+    default is 2, i.e. ±12. Jasmine reads kinetics 10 bases from a CpG but not 12; at ±12, 5mC calls on
+    regenerated reads differ from the original no more often than two regeneration seeds differ from each other.
   - Capped values (code 255, IPD or PW) are always kept.
 
 Per-strand layout, orientation-free. For a record, N = native read sequence (SEQ, reverse-complemented if the
@@ -24,10 +25,10 @@ Tags on a stripped record:
   Xi / Xj  B,C or B,S  kept IPD values, forward / reverse, in the original encoding
   Xp / Xq  B,C or B,S  kept PW values
   Xm       B,f  per strand (forward then reverse): present (0 empty, 1 codec V1, 2 raw frames), IPD offset,
-                PW offset, theta, flagged count; with strip moments (H4a-SP F2) four more per strand: mean and SD
+                PW offset, theta, flagged count; with strip moments four more per strand: mean and SD
                 of z_ipd, mean and SD of z_pw over the stripped positions (NaN if fewer than 20); with frame
-                moments (H4a-SP4 F4) four more: mean and SD of IPD then PW frames there. Read with xm_array():
-                10, 18 or 26 values. strip_kinetics.py writes 26 by default (DECISIONS #13).
+                moments four more: mean and SD of IPD then PW frames there. Read with xm_array():
+                10, 18 or 26 values. strip_kinetics.py writes 26 by default.
   Xs       Z    "supplementary" or "secondary": kinetics dropped; regenerate from the primary (SA tag)
   Xg       Z    regenerated records only: "regenerated:<seed>"
 """
@@ -42,7 +43,7 @@ import numpy as np
 from . import codec, molscore as MS, nulllaw as NL, sitectx as S, sitemodel as M
 
 KIN = ("fi", "ri", "fp", "rp")
-FORMAT = 1   # stripped-file layout; kineticscan major version (Spec_Release_Wrapper.md §2.1)
+FORMAT = 1   # stripped-file layout; kineticscan major version (a format change bumps both)
 STRIP_TAGS = ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xm", "Xs", "Xk", "Xl")
 _COMP = np.array([3, 2, 1, 0] + [255] * 252, np.uint8)
 DEFAULTS = dict(tau=1e-3, pad=10, gap=0, min_passes=3)
@@ -135,7 +136,7 @@ def dilate(mask: np.ndarray, e: int) -> np.ndarray:
 
 
 def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.ndarray, int]:
-    """The keep rule (Design_v4 §4). Returns (kept mask, number of flagged tested positions). so["tested"] is set.
+    """The keep rule. Returns (kept mask, number of flagged tested positions). so["tested"] is set.
     A tested position is flagged if ANY of the four one-sided p-values (IPD slow and fast, PW slow and fast) is
     below tau, so the nominal flag rate is about 4 * tau."""
     L = so["modelled"].size
@@ -227,7 +228,7 @@ MIN_MOMENT_N = 20
 
 
 def strip_moments(so: Dict, keep: np.ndarray):
-    """[mean z_ipd, SD z_ipd, mean z_pw, SD z_pw] over the stripped positions (H4a-SP F2); NaN if too few."""
+    """[mean z_ipd, SD z_ipd, mean z_pw, SD z_pw] over the stripped positions; NaN if too few."""
     if "z" not in so:
         return [np.nan] * 4
     s = ~keep & np.isfinite(so["z"]) & np.isfinite(so["z_pw"])
@@ -239,7 +240,7 @@ def strip_moments(so: Dict, keep: np.ndarray):
 
 def strip_frame_moments(so: Dict, keep: np.ndarray):
     """[mean IPD frames, SD IPD frames, mean PW frames, SD PW frames] over the same positions as strip_moments
-    (H4a-SP4 F4): the stored values, decoded. NaN if too few."""
+    (the stored values, decoded). NaN if too few."""
     if "z" not in so:
         return [np.nan] * 4
     s = ~keep & np.isfinite(so["z"]) & np.isfinite(so["z_pw"])
@@ -250,7 +251,7 @@ def strip_frame_moments(so: Dict, keep: np.ndarray):
 
 
 def xm_array(rec) -> np.ndarray:
-    """The Xm tag as (2, K): K = 5 (no moments), 9 (with the H4a-SP F2 strip moments) or 13 (and the H4a-SP4 F4
+    """The Xm tag as (2, K): K = 5 (no moments), 9 (with the strip's z moments) or 13 (and its
     frame moments)."""
     xm = np.asarray(rec.get_tag("Xm"), float)
     if xm.size not in (10, 18, 26):
@@ -265,18 +266,18 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
-    moments (H4a-SP F2): Xm carries 9 floats per strand instead of 5; the extra four are the mean and SD of z (IPD,
+    moments: Xm carries 9 floats per strand instead of 5; the extra four are the mean and SD of z (IPD,
     then PW) over the positions this strip strips, NaN if fewer than MIN_MOMENT_N. Kept intervals and values are
     unchanged.
-    frame_moments (H4a-SP4 F4, needs moments): four more per strand (13): mean and SD of IPD then PW frames at the same
+    frame_moments (needs moments): four more per strand (13): mean and SD of IPD then PW frames at the same
     positions.
-    cg_extra (H4a-SP6): also keep every position within cg_extra of the CG mask (A = 10: +-10 becomes
+    cg_extra: also keep every position within cg_extra of the CG mask (A = 10: +-10 becomes
     +-(10 + cg_extra)), then close gaps again. A union with the default keep set: testing, flags and their padding
     are unchanged, so the kept set is a superset. The extra positions are counted in kept_by_cg_extra.
-    state (Spec_StateModel_AllContexts.md): {"sm": StateModel, "f"/"r": dict(so, sa, path, post)} for strands with
+    state (the experimental statemodel): {"sm": StateModel, "f"/"r": dict(so, sa, path, post)} for strands with
     at least min_passes passes, precomputed in batches by the caller (statemodel.strip_states). The keep rule is
     then statemodel.keep_mask (each value against the states its neighbours support, no CG mask), and the stored
-    path goes into Xk (forward) / Xl (reverse), zeroed at kept positions. protect_cg (arm A): the CG mask and
+    path goes into Xk (forward) / Xl (reverse), zeroed at kept positions. protect_cg: the CG mask and
     cg_extra are kept as before, on top of the state rule. Without protect_cg, cg_extra is ignored."""
     if frame_moments and not moments:
         raise ValueError("frame_moments needs moments (Xm layout: 5 + 4 z moments + 4 frame moments)")
@@ -362,11 +363,11 @@ def _rng(fingerprint: str, qname: str, strand: str, seed: int) -> np.random.Gene
 
 
 FRAME_TOL, FRAME_ITERS, FRAME_G = 1e-4, 12, (0.2, 5.0)
-FRAME_ROUND_TOL = 2e-3           # H4a-SP4b: achieved stored-value moments within 0.2% of the strip's
+FRAME_ROUND_TOL = 2e-3           # frame_rounds > 1: stop once stored-value moments are within 0.2% of the strip's
 
 
 def solve_frame_map(base, s, dz, M_, S_, m0, g0, tol=FRAME_TOL, iters=FRAME_ITERS, g_range=FRAME_G):
-    """H4a-SP4 F4: (m, g, converged) such that f = expm1(base + s * (m + dz * g)), clipped at 0, has mean M_ and SD
+    """Frame matching: (m, g, converged) such that f = expm1(base + s * (m + dz * g)), clipped at 0, has mean M_ and SD
     S_. dz: the strand's centred draws. 2-D Newton on (m, log g) with a finite-difference Jacobian and step halving,
     from (m0, g0); g is kept in g_range."""
     if not (M_ > 0 and S_ > 0) or dz.size < 2:
@@ -408,19 +409,19 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     """Regenerated (ipd_frames, pw_frames) for stripped positions with contexts ctx.
 
     A stripped position is one the keep rule did NOT flag, so its original value is a draw from the null
-    CONDITIONED on all four p-values being >= tau (T0 found this: unconditional draws gave a heavier tail than the
-    stripped originals, 99.9% quantile 3.8 vs 3.1 SD). With law and tau given, draws the keep rule would flag are
+    CONDITIONED on all four p-values being >= tau (unconditional draws gave a heavier tail than the stripped
+    originals: 99.9% quantile 3.8 vs 3.1 SD). With law and tau given, draws the keep rule would flag are
     redrawn, evaluated on the value as it will be stored (after codec rounding). Draws at the codec cap are always
     redrawn, since capped values are kept, never stripped. After max_tries, the expectation (z = 0) is used.
     u: optional (u_ipd, u_pw) uniforms for the first draw (correlated regeneration, arlatent); redraws are
     independent.
-    moments: optional (mean z_ipd, SD z_ipd, mean z_pw, SD z_pw) from the strip (H4a-SP F2): the strand's accepted
+    moments: optional (mean z_ipd, SD z_ipd, mean z_pw, SD z_pw) from the strip: the strand's accepted
     draws are mapped affinely onto them. Without it the draws (and the rng stream) are as before.
-    frame_moments: optional (mean, SD of IPD frames, mean, SD of PW frames) from the strip (H4a-SP4 F4): the same
+    frame_moments: optional (mean, SD of IPD frames, mean, SD of PW frames) from the strip: the same
     affine map in z, with (m, g) solved so the frames (before the codec) have that mean and SD; z moments, if given,
     are only the solve's start. A failed solve falls back to the z map (or none); info counts strands and fallbacks.
-    frame_rounds (H4a-SP4b F4b): rounds of target correction on the stored values; 1 is F4 exactly.
-    shift, scale (Spec_StateModel_AllContexts.md §5): (k, 2) per-position state offsets delta[s, k] and
+    frame_rounds: rounds of target correction on the stored values; 1 is the single frame-matching solve.
+    shift, scale (statemodel): (k, 2) per-position state offsets delta[s, k] and
     sqrt(lam[s, k]) for IPD and PW. Draws are then centred and scaled on each position's stored state; flags are
     judged against that state. None: the site model, exactly as before."""
     k = ctx.shape[0]
@@ -445,7 +446,7 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
             bad |= min_p(model, law, so, np.arange(idx.size)) < tau
         return bad
 
-    # H4a-SP3 F3: a stratified law draws z by each channel's expected log1p frames (mu + strand offset)
+    # a stratified law draws z by each channel's expected log1p frames (mu + strand offset)
     strat = getattr(sampler, "stratified", False)
     ei, ep = mu + off_ipd, mup + off_pw
 
@@ -472,12 +473,12 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
     if frame_moments is not None and info is not None:
         info["frame_strands"] = info.get("frame_strands", 0) + int(use_f)
     if use_z or use_f:
-        # H4a-SP F2: map this strand's accepted draws affinely onto the strip's stored mean and SD of z;
-        # H4a-SP4 F4: the same map family, (m, g) solved so the regenerated frames have the stored mean and SD.
+        # z matching: map this strand's accepted draws affinely onto the strip's stored mean and SD of z;
+        # frame matching: the same map family, (m, g) solved so the regenerated frames have the stored mean and SD.
         # Positions the map pushes into a flag are redrawn through the same map, then set to the map's centre.
-        # H4a-SP4b F4b: with frame_rounds > 1, the achieved mean and SD of the stored values (after redraws and the
-        # codec) are measured and the solve's targets corrected by stored/achieved, up to frame_rounds rounds on the
-        # same underlying draws. One round is F4 exactly (same draws, same rng stream).
+        # With frame_rounds > 1, the achieved mean and SD of the stored values (after redraws and the codec) are
+        # measured and the solve's targets corrected by stored/achieved, up to frame_rounds rounds on the same
+        # underlying draws. One round is the single solve exactly (same draws, same rng stream).
         Ui, Up = Zi.copy(), Zp.copy()                    # the underlying (unmapped) draws
         target = np.asarray(frame_moments, float) if use_f else None
         T = target.copy() if use_f else None
@@ -535,7 +536,7 @@ def regenerate_record(rec, model, sampler, seed: int, primary=None, law=None, ta
     law and tau (the strip's): draw from the null conditioned on not being flagged (_draw_frames).
     latent (arlatent parameters) and latent_mode ("uncond" | "cond"): correlated draws along the strand; "cond"
     conditions on the kept positions that look null (anchors(): modelled, uncensored, every p >= tau).
-    match_moments (H4a-SP F2) / match_frames (H4a-SP4 F4): map each strand's draws onto the strip's stored z / frame
+    match_moments / match_frames: map each strand's draws onto the strip's stored z / frame
     moments; exclusive."""
     if match_moments and match_frames:
         raise ValueError("match_moments and match_frames are exclusive")
@@ -664,9 +665,9 @@ def _arr_code(v) -> str:
 
 
 def _copy_record(rec):
-    """An exact, independent copy. Until 2026-11-26 this went through to_dict/from_dict, which prints float tags
-    to 6 significant digits: a supplementary record's primary lost precision in Xm (offsets, frame moments), so
-    under frame matching its regenerated arrays could differ from the primary's own (Spec_Release_Verify.md §5)."""
+    """An exact, independent copy. Not to_dict/from_dict, which prints float tags to 6 significant digits: a
+    supplementary record's primary would lose precision in Xm (offsets, frame moments), so under frame matching its
+    regenerated arrays could differ from the primary's own. Versions before 1.0.0 had this bug."""
     import copy
     return copy.copy(rec)
 
@@ -674,9 +675,9 @@ def _copy_record(rec):
 # ---------------- header ----------------
 def header_text(hdr: Dict) -> str:
     """SAM header text for a header dict, keeping every field in the order AlignmentHeader.to_dict gave it.
-    pysam's AlignmentHeader.from_dict drops fields outside the SAM spec and reorders the rest: until 2026-11-26
-    every stripped and regenerated BAM lost PacBio's @RG CM (e.g. CM:R/P1-C1/5.0-25M, the chemistry) that way
-    (Spec_Release_Verify.md §6). Open outputs with pysam.AlignmentHeader.from_text(header_text(hdr))."""
+    pysam's AlignmentHeader.from_dict drops fields outside the SAM spec and reorders the rest, so a BAM
+    written that way loses PacBio's @RG CM (e.g. CM:R/P1-C1/5.0-25M, the chemistry); stripped and regenerated BAMs
+    from versions before 1.0.0 lost it. Open outputs with pysam.AlignmentHeader.from_text(header_text(hdr))."""
     lines = []
     order = ["HD", "SQ", "RG", "PG"] + [k for k in hdr if k not in ("HD", "SQ", "RG", "PG", "CO")]
     for typ in order:

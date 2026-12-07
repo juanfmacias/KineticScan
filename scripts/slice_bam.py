@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Write the records of a coordinate-sorted BAM whose alignment STARTS in a region (supplementary and secondary
 included), in file order, with the original header; index the output. Used to cut real-data test slices for the
-strip/regenerate round trip (RoundTrip_T1_T4_*.md).
+strip/regenerate round trip.
 
   slice_bam.py --bam IN.bam --region chr:s-e --out OUT.bam
 """

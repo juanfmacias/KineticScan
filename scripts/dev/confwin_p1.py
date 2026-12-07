@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""DEV ONLY. Spec_ConfidentWindow_RoundTrip.md §5 P1: Jasmine likelihood differences per CpG, grouped by the
+"""DEV ONLY. Confident-window round-trip test: Jasmine likelihood differences per CpG, grouped by the
 original's C+m state at cut t.
 
   confwin_p1.py --orig ORIG_JAS.bam --arm LABEL:JAS.bam ... --t 10 --max-records N --out PREFIX
@@ -14,7 +14,7 @@ positions both files list; summarized as cpgpca_compare.summarize does (mean d w
 share changed, |d| quantiles). Positions listed in only one file are counted, not scored.
 
 The cut t only groups the sites, exactly as the test chose which windows to regenerate. Nothing here is a
-methylation call; ML is a likelihood (methylation-specialist's measurement).
+methylation call; ML is a likelihood, and turning it into calls is a separate measurement.
 Writes PREFIX.tsv and PREFIX.json.
 """
 import argparse, json, os, sys
@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import cpgpca_compare as P  # noqa: E402
 
-DEV_BANNER = "DEV ONLY: confident-window regeneration test (Spec_ConfidentWindow_RoundTrip.md); not a default output"
+DEV_BANNER = "DEV ONLY: confident-window regeneration test; not a default output"
 GROUPS = ("clear_low", "clear_low_hlow", "clear_low_hhigh", "clear_high", "middle")
 MODS = ("C+m", "C+h", "G-h")
 

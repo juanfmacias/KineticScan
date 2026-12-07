@@ -1,4 +1,4 @@
-"""compare_mmml.py core: per-key ΔML, one-sided positions, and call flips (H4)."""
+"""compare_mmml.py core: per-key ΔML, one-sided positions, and call flips between two MM/ML BAMs."""
 import importlib.util, os
 import numpy as np
 

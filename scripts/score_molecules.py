@@ -32,13 +32,13 @@ def main():
     chrom, rng = a.region.split(":"); start, end = (int(v.replace(",", "")) for v in rng.split("-"))
     model = M.ExpectedModel(a.model)
     compat = M.check_compatible(model, S.bam_read_groups(a.bam)[0], a.min_passes,
-                                a.allow_model_mismatch)                       # audit A5
+                                a.allow_model_mismatch)
     prov = S.provenance(a.bam, dict(model=a.model, region=a.region, min_passes=a.min_passes, fdr=a.fdr,
-                                    compatibility=compat, **M.model_provenance(model)))   # audit A4
+                                    compatibility=compat, **M.model_provenance(model)))
     res = MS.score_region(a.bam, a.ref, model, chrom, start, end, a.min_passes, a.fdr)
     o, info, rc = res["obs"], res["info"], res["rcodes"]
     if not o or not np.isfinite(o["p"]).any():
-        # audit A15: no testable observations. Write empty outputs with the reason
+        # no testable observations. Write empty outputs with the reason
         # instead of crashing on empty arrays
         info.setdefault("note", "no testable observations in region")
         for suffix, cols in ((".molevents.tsv.gz", "chrom\tpos\tread_strand\ttemplate_strand\tread_base\tcontext\t"
@@ -69,7 +69,7 @@ def main():
         if m.any():
             d["by_passes"][f"{lo}-{hi - 1}"] = dict(obs=int(m.sum()), slow_hits=int((slow & m).sum()),
                                                     per_1e6=float((slow & m).sum() / m.sum() * 1e6))
-    # typing (DECISIONS #10)
+    # typing: is the other strand at the same position slow too?
     oz = o["other_strand_z"][slow]
     d["slow_other_strand"] = dict(measured=int(np.isfinite(oz).sum()),
                                   also_slow_z_gt3=int((oz > 3).sum()),

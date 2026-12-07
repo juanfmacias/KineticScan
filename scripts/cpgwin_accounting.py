@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""M1 (byte accounting) and M2 (lossless residual coding) of CpGWindow_Compression_Feasibility.md.
+"""CpG-window compression feasibility: byte accounting (M1) and lossless residual coding (M2).
 
   cpgwin_accounting.py --bam ORIG.bam --model PREFIX --nulllaw LAW.json --skip-records K --max-records N --out OUT
                        [--tau 1e-3 --pad 10 --gap 50 --cg-extra 2]

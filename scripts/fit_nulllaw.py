@@ -1,12 +1,12 @@
 #!/usr/bin/env python
-"""Fit and check the two-sided IPD/PW null law (kineticscan.nulllaw; strip/regenerate prerequisite, Design_v4).
+"""Fit and check the two-sided IPD/PW null law (kineticscan.nulllaw; strip/regenerate prerequisite).
 
   region:    fit_nulllaw.py region --bam --ref --model PREFIX --region chr:s-e --out TILE.npz
              histograms for one region (one Slurm array task; positions in the region, molecule offsets on whole reads)
   reads:     fit_nulllaw.py reads --bam READS.bam --model PREFIX --skip-records K --max-records N --out TILE.npz
              histograms over whole (unaligned or aligned) reads through strip's own per-strand path
              (stripregen.strand_obs; tested = modelled, CG-free, uncensored, strand >= min_passes). Fit/held-out
-             halves are even/odd primary records (NullLaw_v3_WholeReads_HG01081.md). Laws aggregated from reads tiles
+             halves are even/odd primary records. Laws aggregated from reads tiles
              are stamped version 3, ipd_slow = "law": the keep rule then takes IPD slow from the law.
              aggregate takes --law-out to write the law somewhere other than PREFIX.nulllaw.json.
   aggregate: fit_nulllaw.py aggregate --model PREFIX --manifest tiles.txt --out OUTPREFIX
@@ -43,11 +43,11 @@ def reads_acc(bam, model, skip, nmax, min_passes=None, strip_law=None, tau=None,
               expect_strata=False, standardize=False):
     """Null-law histograms over whole reads, through stripregen.strand_obs (the keep rule's own z). Record parity
     (counting primary records from 1, over the whole file) sets the half: odd records -> 0 (fit), even -> 1.
-    strip_law given (H4a-SP F1): count only the positions the strip strips (tested and not kept by the keep rule
-    with strip_law, tau, pad, gap): the population the regenerator has to reproduce.
-    expect_strata (H4a-SP3 F3): also histogram z by pass bin and each channel's expected log1p frames (mu + strand
+    strip_law given (the stripped-population law, F1): count only the positions the strip strips (tested and not
+    kept by the keep rule with strip_law, tau, pad, gap): the population the regenerator has to reproduce.
+    expect_strata (F3): also histogram z by pass bin and each channel's expected log1p frames (mu + strand
     offset), both halves, for the stratified regeneration law.
-    standardize (H4a-SP5 F5): histogram each strand's u = (z - mean) / SD instead of z, the mean and SD taken over the
+    standardize (F5): histogram each strand's u = (z - mean) / SD instead of z, the mean and SD taken over the
     counted positions (the strip's own F2 moments); strands with fewer than SR.MIN_MOMENT_N such positions are
     skipped. The law is then the within-strand SHAPE, which the per-strand map scales; pooled z also carries the
     spread of strand scales (a scale mixture, heavier-tailed than any one strand)."""
@@ -105,9 +105,9 @@ def reads_acc(bam, model, skip, nmax, min_passes=None, strip_law=None, tau=None,
 
 def reads_acc_state(bam, model, sm, skip, nmax, strip_law, tau, pad, gap, protect_cg=False, cg_extra=2,
                     standardize=True, min_passes=None, chunk=128):
-    """reads_acc for a strip made with a state model (Spec_StateModel_AllContexts.md): the positions the state keep
+    """reads_acc for a strip made with a state model (kineticscan.statemodel): the positions the state keep
     rule strips, with each value's z measured against its STORED state (the posterior draw the strip stores, same
-    rng), which is what the regenerator draws around. No CG mask unless protect_cg (arm A: CG mask and cg_extra kept,
+    rng), which is what the regenerator draws around. No CG mask unless protect_cg (then CG mask and cg_extra kept,
     as in the strip). Strands are decoded in chunks of records, as in strip_kinetics.py."""
     import pysam
     from kineticscan import stripregen as SR, statemodel as SM
@@ -183,18 +183,18 @@ def main():
     w.add_argument("--skip-records", type=int, default=0); w.add_argument("--max-records", type=int, required=True)
     w.add_argument("--allow-model-mismatch", action="store_true")
     w.add_argument("--population", choices=("tested", "stripped"), default="tested",
-                   help="stripped: only positions the strip strips (needs --strip-law; H4a-SP F1 regeneration law)")
+                   help="stripped: only positions the strip strips (needs --strip-law; the regeneration law)")
     w.add_argument("--strip-law", default=None)
     w.add_argument("--tau", type=float, default=1e-3); w.add_argument("--pad", type=int, default=10)
-    w.add_argument("--gap", type=int, default=0)  # the strip default (DECISIONS #14)
+    w.add_argument("--gap", type=int, default=0)  # the strip default
     w.add_argument("--standardize-strands", action="store_true",
-                   help="histogram per-strand standardized z (H4a-SP5 F5; needs --population stripped)")
+                   help="histogram per-strand standardized z (needs --population stripped)")
     w.add_argument("--state-model", default=None,
                    help="with --population stripped --standardize-strands: the strip used this state model")
-    w.add_argument("--protect-cg", action="store_true", help="with --state-model: the strip kept the CG mask (arm A)")
+    w.add_argument("--protect-cg", action="store_true", help="with --state-model: the strip kept the CG mask")
     w.add_argument("--cg-extra", type=int, default=2, help="with --protect-cg: as the strip's --cg-extra")
     w.add_argument("--expect-strata", action="store_true",
-                   help="also histogram z by expected log1p frames (H4a-SP3 F3; needs --population stripped)")
+                   help="also histogram z by expected log1p frames (needs --population stripped)")
     g = sub.add_parser("aggregate")
     for k in ("--model", "--manifest", "--out"):
         g.add_argument(k, required=True)
@@ -283,11 +283,11 @@ def main():
         final.update(version=3, ipd_slow="law", fit_population="whole reads (stripregen.strand_obs)")
         if pops == {"stripped"}:
             sp = tiles[0][1]["params"]
-            final.update(fit_population="stripped positions only (H4a-SP F1): for drawing, not for flagging",
+            final.update(fit_population="stripped positions only (F1): for drawing, not for flagging",
                          population="stripped", strip_law=sp["strip_law"], tau=sp["tau"], pad=sp["pad"],
                          gap=sp["gap"])
             if sp.get("expect_strata"):
-                final["fit_population"] += "; z stratified by expected log1p frames (H4a-SP3 F3)"
+                final["fit_population"] += "; z stratified by expected log1p frames (F3)"
             if len({p["params"].get("state_fingerprint") for _, p in tiles}) > 1:
                 sys.exit("manifest mixes tiles fitted for different state models")
             if sp.get("state_fingerprint"):
@@ -295,7 +295,7 @@ def main():
                 final["fit_population"] += "; z against each position's stored state (state model)"
             if sp.get("standardized"):
                 final["standardized"] = True
-                final["fit_population"] += "; per-strand standardized z (H4a-SP5 F5): a shape, needs a per-strand map"
+                final["fit_population"] += "; per-strand standardized z (F5): a shape, needs a per-strand map"
     elif "reads" in kinds:
         sys.exit("manifest mixes reads tiles and region tiles")
     law_out = a.law_out or a.model + ".nulllaw.json"

@@ -1,5 +1,5 @@
 """sitemodel v2 on a synthetic BAM with the two features real Revio data showed
-(MolScore_v0_chr20_HG01081_s4.md): per-(molecule, strand) speed offsets and a
+(HG01081, chr20): per-(molecule, strand) speed offsets and a
 right-skewed, context-dependent pause tail. Checks:
 - normalization recovers each molecule-strand's offset,
 - the pause propensity rho finds the context dependence (4x after an A at -1),
@@ -111,8 +111,8 @@ def excess(tmp_path_factory):
     truth = []
     # Events must exceed what pausing itself reaches. With pause_mean 0.6 a 4.0
     # log-unit implant is reached by pauses at ~1e-5 per base, 5x more often than
-    # BH at 4M tests allows: no method could call it one at a time (diagnosed
-    # 2026-11-12). Pauses Exp(0.3), implants 3.5: pauses reach that at ~2e-8.
+    # BH at 4M tests allows: no method could call it one at a time.
+    # Pauses Exp(0.3), implants 3.5: pauses reach that at ~2e-8.
     bam, fa, rc, res, model = _build(tmp, 61, site_pause=[(p, s, 0.6) for p, s in sites])
     out = MS.score_region(bam, fa, model, "chrT", 0, 40_000)
     return dict(out=out, sites=set(sites))
@@ -122,7 +122,7 @@ def excess(tmp_path_factory):
 def events(tmp_path_factory):
     # Rare events (5e-6/base) beyond the pause shape. At 5e-5 they make up the
     # tail in the fit window (z 5-8), the extrapolation flattens, and they become
-    # "background" (diagnosed 2026-11-12): calls need events RARER than pauses
+    # "background": calls need events RARER than pauses
     # at z ~ 5-8, and larger than pauses reach.
     tmp = tmp_path_factory.mktemp("ev")
     truth = []

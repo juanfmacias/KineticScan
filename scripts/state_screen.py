@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""StateScreen_CGfree_6mer.md: is any CG-free 6-mer core's window better described by 2-3 kinetic states than by 1?
+"""State screen: is any CG-free 6-mer core's window better described by 2-3 kinetic states than by 1?
 
   state_screen.py --bam RAW.bam --model PREFIX --out OUT --fit-skip K --test-skip K2
                   [--max-records 10000 --cap 5000 --min-test 1000 --iters 30 --seed 0 --workers 8]

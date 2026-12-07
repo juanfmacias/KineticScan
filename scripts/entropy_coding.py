@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Entropy_Coding_Feasibility.md: held-out cross-entropy of the kinetics values the strip keeps, under conditional
+"""Entropy-coding feasibility: held-out cross-entropy of the kinetics values the strip keeps, under conditional
 frequency tables A (marginal), B (sequence + model + passes + strand + CpG offset), C (B + previous kept value) and
 D (C, with PW also given the same position's IPD). Measures only; builds no codec. MM/ML are not read.
 

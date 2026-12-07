@@ -1,5 +1,5 @@
-"""Regression tests for audit findings A13-A19 (2026-11-12,
-Audit_2026-11-12_AlignedTrack.md)."""
+"""Regression tests from a code review of the aligned-read track (findings A13-A19; the labels survive only
+in the test names)."""
 import glob
 import gzip
 import hashlib
@@ -137,7 +137,7 @@ def test_cpg_control_runs_and_matched_delta_recovers_shift(v2, tmp_path):
     assert abs(d["delta"] - 0.3) < 0.05 and d["p"] < 1e-6
 
 
-# ---- CpG local contrast (pre-registered CpG_Control_LocalContrast_HG01081_s4.md): broad shifts cancel,
+# ---- CpG local contrast (a pre-registered control): broad shifts cancel,
 # a planted slowing at offsets 0 and +2 survives, and the read-direction orientation is right on both strands
 def _cc():
     import importlib.util
@@ -179,7 +179,7 @@ def test_cpg_local_aggregate_runs(v2, tmp_path):
                                             "L3_oe_trend_decreasing", "L4_concordance_positive"}
 
 
-# ---- CG mask fraction (Juan 2026-11-13): the sweep's w = 10 row is exactly the scorers' cg_mask rule
+# ---- CG mask fraction: the sweep's w = 10 row is exactly the scorers' cg_mask rule
 def test_cg_mask_fraction_matches_cg_mask_rule():
     import importlib.util
     from kineticscan import sitectx as S

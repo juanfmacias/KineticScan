@@ -1,4 +1,5 @@
-"""Tests T1-T7 of Spec_StateModel_AllContexts.md (the all-context state model)."""
+"""Tests of the all-context state model (kineticscan.statemodel). T1-T7 number the properties checked; the section
+headers below and the test names carry the same labels."""
 import json
 import os
 import sys
@@ -288,8 +289,8 @@ def test_T6_strip_and_regenerate_with_a_state_model(setup):
 
 
 def test_T6_default_recipe_with_states_f5_law_and_frame_matching(setup):
-    """The default regeneration recipe (F5 law fitted for this strip, frame matching x4) works on a state-model
-    strip; a law fitted without the state model is refused."""
+    """The default regeneration recipe (regeneration law fitted for this strip, frame matching x4) works on a
+    state-model strip; a law fitted without the state model is refused."""
     import subprocess
     from test_stripregen import _run, _recs, ROOT
     model, tmp = setup["model"], setup["tmp"]
@@ -331,7 +332,7 @@ def test_T6_default_recipe_with_states_f5_law_and_frame_matching(setup):
 
 
 def test_T6_protected_strip_stats_add_up(setup):
-    """Arm A bookkeeping: with --protect-cg, the kept count splits into its reasons with nothing double-counted
+    """Bookkeeping: with --protect-cg, the kept count splits into its reasons with nothing double-counted
     (kept_by_flag was negative before the fix: CG positions were subtracted as 'extra' and also counted in why_cg)."""
     from test_stripregen import _run
     model, tmp = setup["model"], setup["tmp"]

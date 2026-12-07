@@ -1,16 +1,14 @@
 #!/usr/bin/env python
-"""CpG positive control for the aligned track (SPEC §11.3). Design and pass criteria
-were committed before the run: CpG_Control_Aligned_HG01081_s4.md §0.
+"""CpG positive control for the aligned track. Design and pass criteria were fixed before the run.
 
 Two modes:
   region:    cpg_control_aligned.py region --bam --ref --model --region chr:s-e --out OUT.npz
-             summary statistics for one tile (a Slurm array task; cpg_control_aligned.array.sbatch)
+             summary statistics for one tile (a Slurm array task)
   aggregate: cpg_control_aligned.py aggregate --manifest tiles.txt --out PREFIX
              pools the tiles' .npz and runs Test 1 (island vs bulk, sequence-only; the gate)
              and Test 2 (primrose MM/ML split; magnitude, circular). Writes PREFIX.json and
              figure TSVs. Tiles from code >= the local-contrast commit also yield
-             PREFIX.local.json (gate L1-L4, diagnostics D1-D3; pre-registered in
-             CpG_Control_LocalContrast_HG01081_s4.md §0).
+             PREFIX.local.json (gate L1-L4, diagnostics D1-D3; fixed before the run).
 
 The anchor for a CpG (C at reference c, G at c+1) is where the polymerase
 incorporates the G opposite a template 5mC: the '-' read strand at c and the '+'
@@ -32,7 +30,7 @@ OE_EDGES = np.array([0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 10])   # 8 O/E bins
 ML_EDGES = np.linspace(0, 1, 11)   # 10 ML bins
 GROUPS = ("bulk", "middle", "island")
 STATS = ("n", "sz", "sz2", "sr", "sr2")
-# Local contrast (pre-registered: CpG_Control_LocalContrast_HG01081_s4.md §0)
+# Local contrast (fixed before the run)
 LOC_CORE = (0, 2)                  # offsets where the 5mC signal sits
 LOC_FLANK = (-6, -5, -4, -3, 3, 4, 5, 6)
 LOC_MIN_FLANK = 4
@@ -329,8 +327,7 @@ def _std_mean(S_, wctx):
 
 
 def aggregate_local(files):
-    """Local-contrast gate L1-L4 and diagnostics D1-D3 (pre-registered:
-    CpG_Control_LocalContrast_HG01081_s4.md §0)."""
+    """Local-contrast gate L1-L4 and diagnostics D1-D3 (fixed before the run)."""
     from scipy.stats import spearmanr, pearsonr
     tot, sites = None, dict(c=[], strand=[], sum=[], n=[])
     for f in files:

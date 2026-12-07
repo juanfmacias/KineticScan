@@ -1,5 +1,4 @@
-"""Regression tests for audit findings A4-A7 (2026-11-12,
-Audit_2026-11-12_AlignedTrack.md).
+"""Regression tests for code-review findings A4-A7 on the aligned-read track.
 
 A4. Side files (molpause, segnull) apply only to the model they were built for;
     score outputs record the model fingerprint and whether molpause was applied.

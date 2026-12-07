@@ -1,4 +1,4 @@
-"""Spike-in evaluation test (SPEC.md §11.6).
+"""Spike-in evaluation test.
 
 Reuses the synthetic harness: its truth TSV (read, seq_pos, strand, delta) is a
 valid lesion truth table. The implanted single-base bumps should be recovered at

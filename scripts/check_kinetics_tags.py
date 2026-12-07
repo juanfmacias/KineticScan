@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""Check that kinetics tags survived alignment, read by read (audit A12).
+"""Check that kinetics tags survived alignment, read by read.
 
-Replaces the old check in align.sbatch / postalign_checks.sh, which:
+Replaces an older shell check run after alignment, which:
 - only counted tag names;
 - compared different reads in the input and the output;
 - missed empty or truncated arrays;

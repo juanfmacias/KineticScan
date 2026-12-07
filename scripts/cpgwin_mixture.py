@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""M3 of CpGWindow_Compression_Feasibility.md: an unsupervised two-state model of isolated CpG windows.
+"""An unsupervised two-state model of isolated CpG windows.
 
   cpgwin_mixture.py --bam RAW.bam --model PREFIX --nulllaw LAW.json --fit-skip K --fit-n N --test-skip K2 --test-n N2
                     --out OUT [--iters 30 --tau 1e-3]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review_2026-11-23_External_Code_Review.md, check #5: how many strands would the strip silently drop?
+"""How many strands would the strip silently drop?
 
 stripregen._strands treats a strand as absent unless BOTH its IPD and PW arrays are present and each has the read's
 length; strip_record then removes all four kinetics tags. This counts, per strand of an unstripped BAM, which case

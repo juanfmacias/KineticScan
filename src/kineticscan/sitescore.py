@@ -1,4 +1,4 @@
-"""Per-site scoring against the sequence-context expectation (Design_v0 §4).
+"""Per-site scoring against the sequence-context expectation.
 
 For each reference position p and read strand s, pool the clean molecules:
 
@@ -11,8 +11,8 @@ For each reference position p and read strand s, pool the clean molecules:
 tau^2 is estimated from the sites themselves, robustly: the value that makes
 the MEDIAN of z^2 over CG-free sites equal the chi^2_1 median (0.4549). The
 modified/damaged sites we hunt are a sparse tail, so they barely move a median.
-Then the empirical null (scaled-t quantile fit, DECISIONS #3) and BH across
-CG-free sites (DECISIONS #2-#3 order: variance first, empirical null second).
+Then the empirical null (scaled-t quantile fit) and BH across CG-free sites.
+The order matters: per-context variance first, empirical null second.
 
 Strand convention. `read_strand` '+' is the molecule strand whose sequence
 runs along reference+ (pools.py convention). Its kinetics are measured while
@@ -23,7 +23,7 @@ sits on the reference '-' strand: `template_strand` is reported separately
 CG. Sites with a CG anywhere in the +-A context (sitemodel.cg_mask) have an
 UNTRAINED expectation (training excludes exactly those observations); they are scored and written, flagged
 `cg_context=1`, and left out of tau^2, the empirical null and BH. They are
-the CpG positive control's input, not detector output (SPEC §7).
+the CpG positive control's input, not detector output.
 """
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ def finalize(st: Dict[str, np.ndarray], model: M.ExpectedModel,
     # context is a property of the site, so the first observation gives it
     cg = st["cg"]
     testable = (~cg) & (st["depth"] >= min_depth)
-    # audit A15: tau^2 and the empirical null need enough sites to fit. A tiny region
+    # tau^2 and the empirical null need enough sites to fit. A tiny region
     # is scored (z with tau^2 = 0) but not tested, instead of crashing.
     enough = int(testable.sum()) >= MIN_NULL_SITES
     note = None if enough else f"fewer than {MIN_NULL_SITES} testable sites: no null fitted, nothing tested"
@@ -146,7 +146,7 @@ def finalize(st: Dict[str, np.ndarray], model: M.ExpectedModel,
                 null_center=null.center, null_scale=null.scale, null_df=null.df,
                 n_sites=int(z.size), n_testable=int(testable.sum()),
                 n_cg_context=int(cg.sum()), min_depth=min_depth,
-                # audit A8: q is BH within this call. The sites TSV holds every site's p,
+                # q is BH within this call. The sites TSV holds every site's p,
                 # so scripts/merge_bh.py pools regions exactly. Each region's p is
                 # calibrated to that region's own empirical null and tau^2.
                 bh_scope="this call (region)", note=note)
@@ -189,7 +189,7 @@ def score_region(bam: str, ref: str, model: M.ExpectedModel, chrom: str, start: 
         rcodes = S.encode_seq(fa.fetch(chrom, 0, fa.get_reference_length(chrom)))
     stats: Dict = {}
     st = site_stats(bam, ref, model, chrom, start, end, min_passes, rcodes, stats)
-    if not st:                                    # audit A15: no clean observations at all
+    if not st:                                    # no clean observations at all
         res = {"sites": None, "info": dict(n_sites=0, n_testable=0, n_cg_context=0, min_depth=min_depth,
                                            tau2_ipd=None, tau2_pw=None, null_center=None, null_scale=None,
                                            null_df=None, bh_scope="this call (region)",

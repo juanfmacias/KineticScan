@@ -1,4 +1,4 @@
-"""All-context kinetic state model (Spec_StateModel_AllContexts.md).
+"""All-context kinetic state model (experimental; the default strip does not use it).
 
 A state layer on top of the read-context site model. For each strand, the residual of every position against the
 site model, r = y - strand offset - mu_c (IPD and PW, log1p frames), with the site model's expected variance v,
@@ -9,13 +9,14 @@ is explained by a hidden state s that follows a chain along the strand:
              a state s >= 1 stays with probability stay[s], else returns to 0
 
 k is the position's context class: the 6-mer at offsets -3..+2 (read orientation) and the offset of the nearest
-CpG C within -10..+9 (0 = none, so CG contexts are classes like any other; Juan's D2). Parameters are shrunk
+CpG C within -10..+9 (0 = none, so CG contexts are classes like any other). Parameters are shrunk
 towards a parent: (6-mer, CpG offset) -> (middle 4-mer, CpG offset) -> (CpG offset) -> the state's global value,
 so a thin class is its parent. A class whose entry probabilities are near 0 has one state.
 
 State 0 with delta 0 and lam 1 everywhere is exactly the site model ("identity"), and the keep rule then equals
-today's with the CG mask off (test T1). Values that no state can explain (|z| > ZMISS against the site model),
-censored values and unmodelled positions do not inform the path: their emission is 1 for every state.
+the default one with the CG mask off (tests/test_statemodel.py, T1). Values that no state can explain (|z| > ZMISS
+against the site model), censored values and unmodelled positions do not inform the path: their emission is 1 for
+every state.
 
 Strands are processed in batches of similar length: forward-backward and Viterbi loop over positions, with every
 operation vectorized across the batch. Padding is missing data, which leaves the real positions' posteriors exact.
@@ -40,7 +41,7 @@ LOG2PI = float(np.log(2 * np.pi))
 
 # initial global emission (delta, lam) per state, IPD then PW, in log1p-frame residual units / variance multiples
 INIT = [((0.0, 0.0), (1.0, 1.0)),            # 0: the site model
-        ((0.45, 0.10), (1.4, 1.2)),          # 1: slow (M3's local speed state, about +0.45 IPD)
+        ((0.45, 0.10), (1.4, 1.2)),          # 1: slow (the local speed state seen in CpG windows, about +0.45 IPD)
         ((-0.35, -0.05), (1.2, 1.1)),        # 2: fast
         ((0.0, 0.0), (3.0, 2.0))]            # 3: wide
 INIT_ENT = [0.0, 0.01, 0.005, 0.002]
@@ -516,7 +517,8 @@ def loo_strands(sm: StateModel, strands: List[Dict]) -> List[np.ndarray]:
 
 def state_so(sm: StateModel, so: Dict, sa: Dict, path: np.ndarray) -> Dict:
     """stripregen's strand dict with z and z_pw measured against each position's state, and no CG mask, for
-    stripregen.keep_mask. With StateModel.identity() it equals so with the CG mask off, exactly (test T1)."""
+    stripregen.keep_mask. With StateModel.identity() it equals so with the CG mask off, exactly (test_statemodel.py,
+    T1)."""
     out = dict(so)
     m = so["modelled"]
     z = sm.zscore(sa["key"], np.asarray(path, np.int64), sa["r"], sa["v"])
@@ -528,7 +530,7 @@ def state_so(sm: StateModel, so: Dict, sa: Dict, path: np.ndarray) -> Dict:
 def draw_residuals(sm: StateModel, key: np.ndarray, path: np.ndarray, v: np.ndarray,
                    rng: np.random.Generator) -> np.ndarray:
     """Gaussian residual draws given the stored states: (L, 2). (The strip's regenerator draws its standardized
-    values from the F5 law instead; this is the model's own generative draw, for tests and diagnostics.)"""
+    values from the regeneration law instead; this is the model's own generative draw, for tests and diagnostics.)"""
     p = np.asarray(path, np.int64)
     d = sm.delta[p, key]; l = sm.lam[p, key]
     return d + np.sqrt(l * v) * rng.standard_normal(d.shape)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Per-read kinetics summaries, original vs regenerated (HG02486_2023Cells_Tests.md, H4a-AR diagnostic).
+"""Per-read kinetics summaries, original vs regenerated.
 
   read_kinetics_summary.py --orig ORIG.bam --s0 REGEN0.bam --s1 REGEN1.bam --max-records N --out OUT
 

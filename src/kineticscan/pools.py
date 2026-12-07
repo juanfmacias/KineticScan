@@ -1,6 +1,6 @@
 """Reference-anchored per-locus kinetic pools from an ALIGNED HiFi BAM.
 
-This is the depth-native detector's feeder for the high-coverage path (SPEC §5.2):
+This is the depth-native detector's feeder for the high-coverage path:
 once reads are aligned, the molecules co-covering a reference position share the
 *entire* genomic context, so they are a matched empirical null with no model and
 no context window -- the cleanest possible baseline (structure/GC cancel exactly).
@@ -16,8 +16,8 @@ L = read length:
 
 i.e. genome+ uses the molecule strand whose 5'->3' run matches reference+, at the
 direct index q; genome- uses the other strand at the flipped index L-1-q. Getting
-this wrong silently corrupts every minus-strand read (the #1 orientation bug,
-SPEC §2.4/§11.2, in aligned form). `orientation_check` validates it on real data.
+this wrong silently corrupts every minus-strand read (the most common
+orientation bug, in aligned form). `orientation_check` validates it on real data.
 
 Each genome strand at each reference position becomes a pool, then the within-
 patch machinery in `patches.py` scores it (robust centre, pass-weighted z,
@@ -122,7 +122,8 @@ def collect_region(bam_path: str, chrom: str, start: int, end: int,
 def orientation_check(bam_path: str, ref_fasta: str, chrom: str, start: int,
                       end: int, window: int = 300000, max_windows: int = 4,
                       kmer: int = 5, min_count: int = 50) -> Dict[str, float]:
-    """Aligned analogue of SPEC §11.2, CONTEXT-aggregated so it is robust at
+    """Aligned analogue of the unaligned orientation self-check
+    (scripts/inspect_bam.py), CONTEXT-aggregated so it is robust at
     ordinary depth. At each genome-+ locus the kinetics from forward-aligned
     reads (their fi) and from reverse-aligned reads (their ri) describe the SAME
     physical strand; pooling them by the reference k-mer context (huge effective
@@ -169,7 +170,7 @@ def orientation_check(bam_path: str, ref_fasta: str, chrom: str, start: int,
 
 def _cpg_mask_set(ref: pysam.FastaFile, chrom: str, start: int, end: int) -> set:
     """Reference +-strand CpG cytosines in [start,end): C at k and bottom-C at
-    k+1 (SPEC §7.2), both masked from anomaly output."""
+    k+1, both masked from anomaly output."""
     s = max(0, start - 1)
     e = min(end + 1, ref.get_reference_length(chrom))
     seq = ref.fetch(chrom, s, e).upper()
@@ -446,7 +447,7 @@ def scan_footprints(bam_path: str, ref_fasta: str, chrom: str, start: int,
         mad = float(np.median(np.abs(sa - med))) * 1.4826 or 1.0
         n_reads += len(tracks)
         # per-read per-strand z lookup, to test the OTHER strand of the same
-        # molecule at a footprint's span (strand signature, SPEC §6).
+        # molecule at a footprint's span (strand signature).
         zmap = {rid: {st: dict(pts) for st, pts in strands.items()}
                 for rid, strands in tracks.items()}
         # per-molecule per-strand QC: global offset (mean z) and noise (MAD z).

@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""How much of a reference the CG exclusion removes (Juan 2026-11-13: "we're going to need to report how much of the
-genome is being excluded because of the presence of a CG").
+"""How much of a reference the CG exclusion removes: results need to report how much of the genome is excluded
+because of the presence of a CG.
 
 The rule the aligned track uses (sitemodel.cg_mask = sitectx.has_cg on the +-A read-oriented reference context): a base
 p is excluded if a CG dinucleotide lies wholly inside [p-A, p+A], i.e. a CG starting at q with p-A <= q <= p+A-1. CG

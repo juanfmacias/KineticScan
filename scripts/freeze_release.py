@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Freeze a KineticScan model release (Spec_Release_Verify.md §2.3).
+"""Freeze a KineticScan model release.
 
   freeze_release.py --model PREFIX --strip-law FILE --regen-law FILE --out DIR
 

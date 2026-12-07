@@ -1,5 +1,5 @@
-"""Regression tests for audit findings A1 and A3 (2026-11-12,
-Audit_2026-11-12_AlignedTrack.md). A2 (censored
+"""Regression tests for code-review findings A1 and A3 on the aligned-read
+track. A2 (censored
 values reported but not tested) is covered by
 test_molscore::test_censored_kept_flagged_not_tested.
 
@@ -32,7 +32,7 @@ def v2(tmp_path_factory):
     prefix = str(tmp / "model")
     meta = MP.fit(MP.collect_groups(bam, fa, M.ExpectedModel(prefix, molpause=False), "chrT", 0, 40_000, rc),
                   log=lambda *_: None)
-    MP.save(meta, prefix)          # stamped with the model fingerprint (audit A4)
+    MP.save(meta, prefix)          # stamped with the model fingerprint
     return dict(bam=bam, fa=fa, rc=rc, model=M.ExpectedModel(prefix))
 
 

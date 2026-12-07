@@ -1,10 +1,10 @@
-"""Frozen releases, checksums and verify-before-delete (Spec_Release_Verify.md §3, 2026-11-26).
+"""Frozen releases, checksums and verify-before-delete.
 
 On the synthetic aligned BAM of test_stripregen: a default strip records the sha256 of the model (.npz, .json), the
-strip law and the F5 law, and pins the F5 law; verify_stripped.py passes on it and fails on each kind of damage;
-regeneration refuses changed files (including a changed .npz under an unchanged .json, which the model fingerprint
-cannot see); a frozen release regenerates identically once the original paths are gone; a strip without checksums
-still regenerates and says so."""
+strip law and the regeneration law, and pins the regeneration law; verify_stripped.py passes on it and fails on each
+kind of damage; regeneration refuses changed files (including a changed .npz under an unchanged .json, which the model
+fingerprint cannot see); a frozen release regenerates identically once the original paths are gone; a strip without
+checksums still regenerates and says so."""
 import array
 import json
 import os
@@ -45,7 +45,7 @@ def _key(r):
 
 
 def _copy_model(setup, d):
-    """Model + strip law + F5 law (fitted at pad 10 gap 0) in their own directory d."""
+    """Model + strip law + regeneration law (fitted at pad 10 gap 0) in their own directory d."""
     os.makedirs(d, exist_ok=True)
     src = str(setup["tmp"] / "model")
     for ext in (".npz", ".json", ".nulllaw.json"):
@@ -95,8 +95,9 @@ def test_verify_passes_on_a_good_strip(setup, rel):
 
 
 def test_supplementary_gets_its_primarys_arrays_under_the_default(setup, rel, tmp_path):
-    """Default recipe (F5, frame matching): the supplementary copy's regenerated arrays equal its primary's, with
-    the same draws. Before 2026-11-26 _copy_record rounded the primary's Xm floats (to_dict) and this could fail."""
+    """Default recipe (regeneration law, frame matching): the supplementary copy's regenerated arrays equal its
+    primary's, with the same draws. An earlier _copy_record rounded the primary's Xm floats (to_dict) and this could
+    fail."""
     out = str(tmp_path / "r.bam")
     _run("regenerate_kinetics.py", "--in", rel["stripped"], "--out", out)
     reg = _recs(out)
@@ -133,7 +134,7 @@ def test_regeneration_refuses_changed_files(setup, rel, tmp_path):
     _run("regenerate_kinetics.py", "--in", st, "--out", str(tmp_path / "allowed.bam"), "--allow-checksum-mismatch")
     js = json.load(open(str(tmp_path / "allowed.bam") + ".regen.json"))
     assert js["provenance"]["params"]["checksums"]["status"] == "mismatch allowed"
-    # a refit F5 law under the same name
+    # a refit regeneration law under the same name
     shutil.copy(rel["prefix"] + ".npz", prefix + ".npz")
     f5 = prefix + ".nulllaw.stripped_u.pad10gap0.json"
     law = json.load(open(f5)); law["n_obs"] = law.get("n_obs", 0) + 1
@@ -257,7 +258,7 @@ def test_old_strip_without_checksums_regenerates_and_says_so(setup, rel, tmp_pat
 
 
 def test_pacbio_read_group_fields_survive_strip_and_regeneration(setup, rel, tmp_path):
-    """Spec_Release_Verify.md §6: PacBio @RG lines carry fields outside the SAM spec (CM, the chemistry). pysam's
+    """PacBio @RG lines carry fields outside the SAM spec (CM, the chemistry). pysam's
     header from_dict dropped them; the stripped file must keep every field, and the regenerated @RG line must equal
     the original's."""
     rg = ("@RG\tID:rg1\tPL:PACBIO\tDS:READTYPE=CCS;Ipd:Frames=ip;PulseWidth:Frames=pw;BINDINGKIT=102-739-100;"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Where do regenerated-vs-original 5mC differences sit? (HG02486_2023Cells_Tests.md, H4a-AR diagnostic)
+"""Where do regenerated-vs-original 5mC differences sit? (by distance from the nearest regenerated base)
 
   mmml_by_strip_distance.py --stripped STRIPPED.bam --orig ORIG_CALLS.bam --s0 REGEN0_CALLS.bam --s1 REGEN1_CALLS.bam
                             --out OUT

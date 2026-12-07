@@ -62,7 +62,7 @@ def encode(frames) -> np.ndarray:
     Each duration is mapped to the codepoint whose decoded value is nearest,
     ties to the UPPER codepoint: the PacBio spec's example (194 -> 196, code
     129) and pbcore's framesToCode (2.1.2, _BamSupport._makeLookup) both do
-    this. Until 2026-11-13 ties went to the lower codepoint (every odd frame
+    this. Early development versions sent ties to the lower codepoint (every odd frame
     value in 65..189, and the midpoints above); only synthetic data and
     regeneration ever used encode, decoding real data is unaffected.
     tests/test_codec_pbcore.py checks every frame 0..1100 against pbcore.

@@ -1,5 +1,5 @@
 """Deployment: frozen code releases, package pins, model-release selection, and the checks around the whole-BAM
-strip and regenerate wrappers (Spec_Release_Wrapper.md, 2026-11-28).
+strip and regenerate wrappers.
 
 - `freeze_code` exports a tagged KineticScan tree with `git archive` into a read-only directory with
   CODE_RELEASE.json (tag, commit, version, interpreter, package pins, sha256 of every file);
@@ -168,7 +168,7 @@ def release_for_strip(sp: Dict, root: str) -> Dict:
         return REL.load_manifest(rec)
     sha = sp.get("model_json_sha256")
     if not sha:
-        raise DeployError("this strip records no checksums (made before 2026-11-26): name its release with --release")
+        raise DeployError("this strip records no checksums (made by an older version): name its release with --release")
     fits = [m for m in find_releases(root) if any(f["role"] == "model_json" and f["sha256"] == sha
                                                    for f in m["files"])]
     if not fits:

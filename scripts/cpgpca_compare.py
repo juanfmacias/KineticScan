@@ -1,6 +1,5 @@
 #!/usr/bin/env python
-"""Jasmine's per-read modification likelihoods in rewritten files against the original's
-(Spec_CpGWindow_PCA.md §5 step 2, revised 2026-11-25).
+"""Jasmine's per-read modification likelihoods in rewritten files against the original's.
 
   cpgpca_compare.py --orig ORIG_JAS.bam --pair LABEL:A_JAS.bam[:B_JAS.bam] ... --max-records N --out PREFIX
 
@@ -8,7 +7,7 @@ Each pair compares its A file with the original, or with B when B is given (seed
 same reads in the same order; names are checked.
 
 Jasmine's ML is a likelihood per read and position, not a methylation call. Turning likelihoods into calls is a
-separate tool (pb-CpG-tools) and methylation-specialist's measurement, so nothing here is thresholded. At every
+separate tool (pb-CpG-tools) and a separate measurement, so nothing here is thresholded. At every
 position both files report, d = ML_other - ML_orig, in ML units (0-255; divide by 2.55 for percentage points of
 probability). Per modification (C+m, C+h, G-h): sites, mean d with a read-clustered SE, mean |d|, RMS d, the share
 of sites with d != 0, |d| quantiles (50/90/99/99.9), and the positions listed in only one of the two files (Jasmine

@@ -63,7 +63,7 @@ def run(inp: str, out: str, fn: Callable[[Optional[int], Optional[int], str], Di
     """fn(virtual offset, n records, part path) -> counts. Runs it over shards of `inp` in `threads` forked
     processes and writes the concatenation to `out`. Returns the per-shard counts and a summary; summary["timing"]
     holds the wall seconds of each phase (offsets, workers, cat) and the spread of per-shard wall times, so a slow
-    run says where its time went (Speed_Profile_2026-12-04.md)."""
+    run says where its time went."""
     t0 = time.time()
     offs, total = chunk_offsets(inp, chunk)
     t_off = time.time()

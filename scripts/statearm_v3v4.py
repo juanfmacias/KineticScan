@@ -1,6 +1,5 @@
 #!/usr/bin/env python
-"""V3 (distributions) and V4 (pointwise) of the state-model arms, plus what happens at CpGs
-(Spec_StateModel_AllContexts.md §7).
+"""V3 (distributions) and V4 (pointwise) of the state-model arms, plus what happens at CpGs.
 
   statearm_v3v4.py --orig ORIG.bam --orig-jasmine ORIG_JAS.bam --model PREFIX --max-records N --out PREFIX \
                    --arm LABEL:STRIPPED.bam:REGEN_s0.bam:REGEN_s1.bam:REGEN_s0_JAS.bam [--arm ...]

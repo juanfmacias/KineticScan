@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review_2026-11-23_External_Code_Review.md, check #2: is a regenerated BAM a fixed point of the strip's keep rule?
+"""Is a regenerated BAM a fixed point of the strip's keep rule?
 
 Reads a stripped BAM and its regenerated BAM in lockstep (same record order). For each strand, the regenerated
 positions are the ones the strip did not keep (Xf / Xr). At those positions it measures:

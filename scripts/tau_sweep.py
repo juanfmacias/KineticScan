@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Tau_Sweep.md stage 1: what a stricter flag threshold tau would save, and how many flags are beyond chance.
+"""Tau sweep, measurement only: what a stricter flag threshold tau would save, and how many flags are beyond chance.
 No regeneration; MM/ML are not read.
 
   tau_sweep.py --bam ORIG.bam --model PREFIX --nulllaw LAW.json --skip-records K --max-records N --out OUT

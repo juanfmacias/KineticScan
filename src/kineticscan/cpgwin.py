@@ -1,7 +1,7 @@
 """CpG-window kinetics: byte accounting, lossless residual coding and a two-state model (feasibility).
 
-CpGWindow_Compression_Feasibility.md (M1-M3). No methylation calls are used: the two
-states are fitted from the kinetics alone, without labels.
+Three parts: why each position is kept, how well the kept CpG windows compress, and an unsupervised state model of
+those windows. No methylation calls are used: the states are fitted from the kinetics alone, without labels.
 
 Conventions are stripregen's: one strand at a time, in its native read orientation (codes A0 C1 G2 T3), so a CpG is
 C at p and G at p+1 in that strand's own coordinate.
@@ -16,7 +16,7 @@ import numpy as np
 
 from . import codec, stripregen as SR
 
-# --- keep reasons (M1) -------------------------------------------------------------------------------------------
+# --- keep reasons ------------------------------------------------------------------------------------------------
 REASONS = ("unmodelled", "cg", "capped", "margin", "flagged", "pad", "gap")
 
 
@@ -73,7 +73,7 @@ def window_class(codes: np.ndarray, lo: int = -12, hi: int = 13, iso: int = 22) 
     return out
 
 
-# --- compression measures (M1, M2) -------------------------------------------------------------------------------
+# --- compression measures ----------------------------------------------------------------------------------------
 def deflate_size(b: bytes, chunk: int = 65280, level: int = 6) -> int:
     """Compressed size as BGZF would store it: raw deflate per block of at most `chunk` input bytes, plus the
     26-byte BGZF block header and footer."""
@@ -98,7 +98,8 @@ def entropy_bits(b: bytes) -> float:
 
 
 def ct_context(ctx: np.ndarray) -> np.ndarray:
-    """ctx rows with the C of every CpG read as T, so every model cell is CG-free (the M2/M3 baseline)."""
+    """ctx rows with the C of every CpG read as T, so every model cell is CG-free (the baseline for residual
+    coding and for the window model)."""
     c = ctx.copy()
     cg = (c[:, :-1] == 1) & (c[:, 1:] == 2)
     c[:, :-1][cg] = 3
@@ -137,7 +138,7 @@ def unresidual(r: np.ndarray, pred: np.ndarray, fallback: int) -> np.ndarray:
     return ((r.astype(np.int64) + p) % mod).astype(r.dtype)
 
 
-# --- two-state CpG-window model (M3) -----------------------------------------------------------------------------
+# --- two-state CpG-window model ----------------------------------------------------------------------------------
 K_LO, K_HI = -12, 13
 NK = K_HI - K_LO + 1
 NF = 16
@@ -152,7 +153,7 @@ def window_data(model, so: Dict, codes: np.ndarray, iso: int = 22) -> Dict[str, 
 
 
 def window_data_at(model, so: Dict, codes: np.ndarray, p: np.ndarray) -> Dict[str, np.ndarray]:
-    """window_data for given centres p (a dinucleotide at p, p+1): the M3 window, baseline and flank class."""
+    """window_data for given centres p (a dinucleotide at p, p+1): the p-12..p+13 window, baseline and flank class."""
     L = codes.size
     p = np.asarray(p, np.int64)
     p = p[(p + K_LO >= 1) & (p + K_HI < L - 1)]
@@ -264,7 +265,8 @@ def local_oe(codes: np.ndarray, p: np.ndarray, half: int = 500) -> Tuple[np.ndar
     return oe, (nC + nG) / n
 
 
-# --- M3b: local speed removed, tied variance, K states (CpGWindow_M3b_LocalSpeedRemoved.md) ----------------------
+# --- K-state window model: local speed removed, tied variance, K states ------------------------------------------
+# It differs from the two-state model above in three ways, marked "change 1-3" below.
 def gpc_centres(codes: np.ndarray, iso: int = 22, cg_excl: int = 25) -> np.ndarray:
     """The specificity control's centres: GpC (G at p, C at p+1) with no other GpC start within +-iso and no CpG start
     within +-cg_excl of p."""
@@ -289,7 +291,7 @@ def forward_c(strand: str, p: np.ndarray, L: int) -> np.ndarray:
 
 
 def demean(d: Dict) -> Dict:
-    """M3b change 1: subtract each window's own median residual per channel over its valid positions (the window's
+    """Change 1: subtract each window's own median residual per channel over its valid positions (the window's
     local speed), stored as d['speed'] (m, 2)."""
     ok = d["ok"]
     rr = np.where(ok[:, :, None], d["r0"], np.nan)
@@ -303,7 +305,7 @@ def demean(d: Dict) -> Dict:
 
 
 def loglik_k(d: Dict, delta: np.ndarray, lam: np.ndarray) -> np.ndarray:
-    """(m, K) clipped log-likelihood per window and state; lam (NK, 2) is shared by the states (M3b change 2)."""
+    """(m, K) clipped log-likelihood per window and state; lam (NK, 2) is shared by the states (change 2)."""
     K = delta.shape[0]
     v = d["var"] * lam[None, :, :]
     out = np.zeros((d["r0"].shape[0], K))
@@ -324,8 +326,8 @@ def _mix(ll: np.ndarray, pi: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def m_step_k(d: Dict, R: np.ndarray, lam_prev=None, delta_prev=None) -> Tuple[np.ndarray, np.ndarray]:
-    """Inverse-variance-weighted shift per state, offset and flank (M3b change 3); one tied lam per offset and
-    channel. Residuals are winsorized at CLIP SD of the previous fit, as in M3."""
+    """Inverse-variance-weighted shift per state, offset and flank (change 3); one tied lam per offset and
+    channel. Residuals are winsorized at CLIP SD of the previous fit, as in the two-state model."""
     K = R.shape[1]
     delta = np.zeros((K, NK, NF, 2)); num_l = np.zeros((NK, 2)); den_l = np.zeros((NK, 2))
     ok = d["ok"].astype(float)
