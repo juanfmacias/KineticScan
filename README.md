@@ -211,7 +211,7 @@ skipped unless `KS_REAL_MODEL` points at one.
 
 ```
 src/kineticscan/    the library: codec, models, strip/regenerate, scoring
-scripts/            command-line entry points (see scripts/README.md)
+scripts/            command-line entry points
 tests/              pytest suite and synthetic-data generators
 ks-deploy           SLURM wrapper for strip and regenerate
 ```
