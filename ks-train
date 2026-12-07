@@ -1,0 +1,39 @@
+#!/bin/bash
+# ks-train: train a compression model release (model, strip law, held-out check, regeneration law, freeze).
+#
+#   ks-train --aligned ALIGNED.bam --ref REF.fa --out RELEASE_DIR [train_release.py options]
+#   ks-train --now ...      run in place (inside a job that is already running, or on a workstation)
+#
+# Submits one sbatch job. Settings (environment):
+#   KS_CPUS (16)  KS_MEM (128G: the v1.0.0 model fit peaked near 115 GB)
+#   KS_PARTITION, KS_CONSTRAINT (unset: the cluster's defaults)
+#   KS_LOGDIR (./logs)  KS_SBATCH_ARGS (extra sbatch options)
+# No --time is set. The job's CPUs are the model-fit threads and the number of law tiles run at once.
+# Options: scripts/train_release.py --help.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+NOW=0
+if [ "${1:-}" = "--now" ]; then NOW=1; shift; fi
+case "${1:-}" in
+  ""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+SCRIPT="$ROOT/scripts/train_release.py"
+if [ -f "$ROOT/CODE_RELEASE.json" ]; then
+  PY=$(sed -n 's/^ *"python": "\(.*\)",\{0,1\}$/\1/p' "$ROOT/CODE_RELEASE.json" | head -1)
+else
+  PY="$ROOT/.venv/bin/python"
+fi
+[ -x "$PY" ] || { echo "ks-train: interpreter $PY not found" >&2; exit 2; }
+if [ "$NOW" = 1 ]; then
+  exec "$PY" "$SCRIPT" "$@"
+fi
+LOGDIR="${KS_LOGDIR:-$PWD/logs}"
+mkdir -p "$LOGDIR"
+OPT=()
+[ -n "${KS_PARTITION:-}" ] && OPT+=(--partition="$KS_PARTITION")
+[ -n "${KS_CONSTRAINT:-}" ] && OPT+=(--constraint="$KS_CONSTRAINT")
+JOB=$(sbatch --parsable --job-name="ks_train" "${OPT[@]}" \
+        --cpus-per-task="${KS_CPUS:-16}" --mem="${KS_MEM:-128G}" \
+        --output="$LOGDIR/ks_train.%j.out" ${KS_SBATCH_ARGS:-} \
+        --wrap "$(printf '%q ' "$PY" "$SCRIPT" "$@")")
+echo "submitted job $JOB (train); log $LOGDIR/ks_train.$JOB.out"
