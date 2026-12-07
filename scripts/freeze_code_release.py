@@ -4,7 +4,7 @@
   freeze_code_release.py --tag kineticscan-v1.0.0 [--out DIR] [--python PATH]
 
 git archive of TAG:KineticScan (the working tree's edits cannot leak in) into DIR (default
-LongRead_Data/releases/kineticscan/code/TAG), plus CODE_RELEASE.json: tag, commit, version, the interpreter the
+$KS_RELEASES_ROOT/code/TAG), plus CODE_RELEASE.json: tag, commit, version, the interpreter the
 release runs with (default: this checkout's .venv python), the requirements.txt package pins, and the sha256 of
 every file. Files and directories are made read-only. A code release is never edited; refuses an existing DIR.
 Run `ks-deploy` from DIR.

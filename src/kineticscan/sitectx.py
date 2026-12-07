@@ -1,7 +1,7 @@
 """Read-oriented sequence-context sampling from an ALIGNED HiFi BAM, and
 context-window selection for the per-site expected-kinetics model.
 
-Design: Analysis/LongRead/KineticScan/Design_v0_SiteLevel_SequenceExpectation.md
+Design: Design_v0_SiteLevel_SequenceExpectation.md
 (Juan, 2026-11-11: background = kinetics expected for the base's sequence
 context; the question is per SITE).
 

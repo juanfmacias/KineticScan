@@ -1,4 +1,4 @@
-"""Tests T1-T7 of Analysis/LongRead/KineticScan/Spec_StateModel_AllContexts.md (the all-context state model)."""
+"""Tests T1-T7 of Spec_StateModel_AllContexts.md (the all-context state model)."""
 import json
 import os
 import sys

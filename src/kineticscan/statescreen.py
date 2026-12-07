@@ -1,4 +1,4 @@
-"""A screen for hidden kinetic states in contexts without a CpG (Analysis/LongRead/KineticScan/StateScreen_CGfree_6mer.md).
+"""A screen for hidden kinetic states in contexts without a CpG (StateScreen_CGfree_6mer.md).
 
 For every 6-mer core with no CG, windows of 26 positions (core start at offset 0, window offsets -12..+13) around
 its occurrences, in the strand's native orientation, keyed by sequence (not genome position). The value at each

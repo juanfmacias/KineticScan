@@ -1,6 +1,6 @@
 """CpG-window kinetics: byte accounting, lossless residual coding and a two-state model (feasibility).
 
-Analysis/LongRead/KineticScan/CpGWindow_Compression_Feasibility.md (M1-M3). No methylation calls are used: the two
+CpGWindow_Compression_Feasibility.md (M1-M3). No methylation calls are used: the two
 states are fitted from the kinetics alone, without labels.
 
 Conventions are stripregen's: one strand at a time, in its native read orientation (codes A0 C1 G2 T3), so a CpG is

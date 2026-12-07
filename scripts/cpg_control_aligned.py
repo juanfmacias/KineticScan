@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """CpG positive control for the aligned track (SPEC §11.3). Design and pass criteria
-were committed before the run: Analysis/LongRead/KineticScan/CpG_Control_Aligned_HG01081_s4.md §0.
+were committed before the run: CpG_Control_Aligned_HG01081_s4.md §0.
 
 Two modes:
   region:    cpg_control_aligned.py region --bam --ref --model --region chr:s-e --out OUT.npz
@@ -32,7 +32,7 @@ OE_EDGES = np.array([0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 10])   # 8 O/E bins
 ML_EDGES = np.linspace(0, 1, 11)   # 10 ML bins
 GROUPS = ("bulk", "middle", "island")
 STATS = ("n", "sz", "sz2", "sr", "sr2")
-# Local contrast (pre-registered: Analysis/LongRead/KineticScan/CpG_Control_LocalContrast_HG01081_s4.md §0)
+# Local contrast (pre-registered: CpG_Control_LocalContrast_HG01081_s4.md §0)
 LOC_CORE = (0, 2)                  # offsets where the 5mC signal sits
 LOC_FLANK = (-6, -5, -4, -3, 3, 4, 5, 6)
 LOC_MIN_FLANK = 4

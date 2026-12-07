@@ -1,4 +1,4 @@
-"""CpG-window coding test (Analysis/LongRead/KineticScan/Spec_CpGWindow_PCA.md).
+"""CpG-window coding test (Spec_CpGWindow_PCA.md).
 
 A CpG window is one CG in the read (top-strand C at native position p) seen on both strands: offsets -W..+W around
 the top C and around the bottom C (bottom coordinate L-2-p), IPD and PW residual z for each, as stripregen.strand_obs

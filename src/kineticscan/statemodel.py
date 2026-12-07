@@ -1,4 +1,4 @@
-"""All-context kinetic state model (Analysis/LongRead/KineticScan/Spec_StateModel_AllContexts.md).
+"""All-context kinetic state model (Spec_StateModel_AllContexts.md).
 
 A state layer on top of the read-context site model. For each strand, the residual of every position against the
 site model, r = y - strand offset - mu_c (IPD and PW, log1p frames), with the site model's expected variance v,

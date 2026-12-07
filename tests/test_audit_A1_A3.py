@@ -1,5 +1,5 @@
 """Regression tests for audit findings A1 and A3 (2026-11-12,
-Analysis/LongRead/KineticScan/Audit_2026-11-12_AlignedTrack.md). A2 (censored
+Audit_2026-11-12_AlignedTrack.md). A2 (censored
 values reported but not tested) is covered by
 test_molscore::test_censored_kept_flagged_not_tested.
 

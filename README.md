@@ -114,7 +114,7 @@ Fit them on reads from the same chemistry you will compress, then freeze them in
     --regen-law MODEL.nulllaw_wr.stripped_u.pad10gap0.json --out RELEASE_DIR
 ```
 
-Fitting takes hours and is meant for a cluster. `COMPRESSION.md` §4 has the full procedure.
+Fitting takes hours and is meant for a cluster.
 
 ### Strip, verify, regenerate
 
@@ -168,7 +168,7 @@ context). There are three questions, one script each:
 
 The per-molecule test models polymerase pausing, which otherwise dominates slow outliers. CpG positions are
 reported but not tested. This track is validated on synthetic data and calibrated on real data, but it has **not**
-yet been shown to detect real lesions. See `ALIGNED.md`.
+yet been shown to detect real lesions.
 
 ### Unaligned reads (`kineticscan` CLI)
 
@@ -215,14 +215,6 @@ scripts/            command-line entry points
 tests/              pytest suite and synthetic-data generators
 ks-deploy           SLURM wrapper for strip and regenerate
 ```
-
-The other Markdown files are development notes kept with the code:
-- `COMPRESSION.md`: the full compression method and validation;
-- `ALIGNED.md`: aligned scoring;
-- `SPEC.md`: the original design;
-- `DECISIONS.md`: design decisions and the reasons for them.
-
-They refer to experiments and lab-notebook entries that are not public.
 
 ## License
 

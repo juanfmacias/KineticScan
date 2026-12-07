@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """What makes a strand pause-prone? Tests (a)-(e) of
-Analysis/LongRead/KineticScan/Visualize_StrandPropensity_Hypotheses_HG01081_s4.Rmd §0
+Visualize_StrandPropensity_Hypotheses_HG01081_s4.Rmd §0
 (predictions committed before this was run).
 
 Per molecule-strand (CG-free, uncensored, v2 z with molecule normalization):

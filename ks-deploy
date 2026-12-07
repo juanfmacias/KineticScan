@@ -1,12 +1,12 @@
 #!/bin/bash
-# ks-deploy: strip or regenerate one whole BAM with the deployed KineticScan recipe (Spec_Release_Wrapper.md §2.3).
+# ks-deploy: strip or regenerate one whole BAM with the deployed KineticScan recipe.
 #
 #   ks-deploy strip IN.bam OUTDIR [deploy_strip.py options]
 #   ks-deploy regenerate OUTDIR/NAME.stripped.bam OUTDIR [--seed S] [deploy_regenerate.py options]
 #   ks-deploy --now strip|regenerate ...     run in place (inside a job that is already running)
 #
-# Submits one sbatch job on the oldest node class unless told otherwise. Settings (environment):
-#   KS_CONSTRAINT (cpu_E52650)  KS_CPUS (8)  KS_MEM (32G)  KS_PARTITION (general)
+# Submits one sbatch job. Settings (environment):
+#   KS_CPUS (8)  KS_MEM (32G)  KS_PARTITION, KS_CONSTRAINT (unset: the cluster's defaults)
 #   KS_LOGDIR (./logs)  KS_SBATCH_ARGS (extra sbatch options, e.g. --dependency=...)
 # No --time is set. Run it from a frozen code release ($KS_RELEASES_ROOT/code/<tag>/), not from
 # the development checkout; the wrappers refuse a checkout unless given --allow-dev.
@@ -32,8 +32,11 @@ if [ "$NOW" = 1 ]; then
 fi
 LOGDIR="${KS_LOGDIR:-$PWD/logs}"
 mkdir -p "$LOGDIR"
-JOB=$(sbatch --parsable --job-name="ks_$CMD" --partition="${KS_PARTITION:-general}" \
-        --constraint="${KS_CONSTRAINT:-cpu_E52650}" --cpus-per-task="${KS_CPUS:-8}" --mem="${KS_MEM:-32G}" \
+OPT=()
+[ -n "${KS_PARTITION:-}" ] && OPT+=(--partition="$KS_PARTITION")
+[ -n "${KS_CONSTRAINT:-}" ] && OPT+=(--constraint="$KS_CONSTRAINT")
+JOB=$(sbatch --parsable --job-name="ks_$CMD" "${OPT[@]}" \
+        --cpus-per-task="${KS_CPUS:-8}" --mem="${KS_MEM:-32G}" \
         --output="$LOGDIR/ks_$CMD.%j.out" ${KS_SBATCH_ARGS:-} \
         --wrap "$(printf '%q ' "$PY" "$SCRIPT" "$@")")
 echo "submitted job $JOB ($CMD); log $LOGDIR/ks_$CMD.$JOB.out"

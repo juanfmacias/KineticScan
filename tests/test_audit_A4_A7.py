@@ -1,5 +1,5 @@
 """Regression tests for audit findings A4-A7 (2026-11-12,
-Analysis/LongRead/KineticScan/Audit_2026-11-12_AlignedTrack.md).
+Audit_2026-11-12_AlignedTrack.md).
 
 A4. Side files (molpause, segnull) apply only to the model they were built for;
     score outputs record the model fingerprint and whether molpause was applied.

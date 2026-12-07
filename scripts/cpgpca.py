@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""CpG-window coding test (Analysis/LongRead/KineticScan/Spec_CpGWindow_PCA.md).
+"""CpG-window coding test (Spec_CpGWindow_PCA.md).
 
   cpgpca.py fit     --bam RAW.bam --model PREFIX --skip-records N --max-records M --out BASIS
       the basis from complete CpG windows (no methylation tags read). Writes BASIS.npz, BASIS.spectrum.tsv,

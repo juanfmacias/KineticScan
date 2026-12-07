@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Are supplementary records' kinetics copies of their primary's? (strip/regenerate spec Q4,
-Analysis/LongRead/KineticScan/Design_v4_StripRegenerate.md). If they are, the stripped BAM can drop them and
+Design_v4_StripRegenerate.md). If they are, the stripped BAM can drop them and
 regeneration can restore them from the primary.
 
 For up to --n supplementary records in --region, it finds the primary record of the same read (from the SA tag:

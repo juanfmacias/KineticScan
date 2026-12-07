@@ -1,4 +1,4 @@
-"""Strip and regenerate HiFi kinetics (Analysis/LongRead/KineticScan/Design_v4_StripRegenerate.md).
+"""Strip and regenerate HiFi kinetics (Design_v4_StripRegenerate.md).
 
 Strip keeps the original kinetics only where the read-context model does not explain them. Everything else is
 removed, and can be regenerated later as draws from the model. Decisions (Juan, 2026-11-13):

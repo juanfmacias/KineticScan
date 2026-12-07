@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """T1 of the strip/regenerate round trip (Design_v4 §6; criteria pre-registered in
-Analysis/LongRead/KineticScan/RoundTrip_T1_T4_HG01081_s4_chr20.md §0).
+RoundTrip_T1_T4_HG01081_s4_chr20.md §0).
 
   roundtrip_compare.py --orig ORIG.bam --stripped STRIPPED.bam --regen REGEN_s0.bam --regen2 REGEN_s1.bam
                        --model PREFIX --out OUTPREFIX
