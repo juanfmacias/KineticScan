@@ -5,14 +5,19 @@ that `ccs --hifi-kinetics` stores in the `fi`/`ri`/`fp`/`rp` tags.
 
 KineticScan does two things:
 
-1. **Compresses the kinetics** in a HiFi BAM. It keeps the kinetics that carry information and drops the rest,
-   storing only enough to regenerate a complete, tool-compatible BAM later. Kinetics are most of a HiFi BAM's
-   size, so this makes HiFi data with kinetics much cheaper to keep.
+1. **Compresses the kinetics** in a HiFi BAM. It keeps the kinetics around CpGs and the measurements the model
+   finds unexpected, and drops the ones consistent with the modelled background. It stores enough to regenerate a
+   complete, tool-compatible BAM later, but the regenerated values at dropped positions are not the original
+   measurements (see [What compression loses](#what-compression-loses)). Kinetics are most of a HiFi BAM's size,
+   so this makes HiFi data with kinetics much cheaper to keep.
 2. **Scores kinetics per base.** It compares each base's kinetics with what is expected for its sequence
    context, and reports bases that are unusually slow or fast: candidate DNA damage or base modifications.
 
-Both rest on the same idea. Most of a read's kinetics are predictable from the surrounding DNA sequence. A model
-trained on the reads themselves gives that expectation, and the interesting signal is what deviates from it.
+Both rest on the same idea. Polymerase kinetics have a sequence-dependent background: each sequence context has a
+typical IPD and PW, and a typical spread around them. A model trained on the reads themselves estimates that
+background. It predicts the distribution of a measurement, not the measurement itself: on human HiFi reads,
+sequence context explains about 16% of the per-base variance of log IPD and 22% of log PW. The interesting
+signal is what deviates from the background.
 
 > **Status: research code.** The compression has been validated on one PacBio chemistry (Revio, binding kit
 > 102-739-100, basecaller 5.0, ccs 7.0.0), on 100,000-read tests and on one whole SMRT cell. Trained models are
@@ -103,18 +108,41 @@ Fit them on reads from the same chemistry you will compress, then freeze them in
 .venv/bin/python scripts/train_sitemodel.py --bam ALIGNED.bam --ref REF.fa --out-prefix MODEL \
     --context read --min-passes 1
 
-# 2. Strip law, then regeneration law, fitted on unaligned reads (see --help for the options)
-.venv/bin/python scripts/fit_nulllaw.py reads --help
-#    strip law:         MODEL.nulllaw_wr.json
-#    regeneration law:  MODEL.nulllaw_wr.stripped_u.pad10gap0.json
-#                       (--population stripped --strip-law MODEL.nulllaw_wr.json --standardize-strands)
+# 2. Strip law, from HiFi reads (unaligned or aligned). Histograms are collected in tiles of reads, then
+#    aggregated into the law. Tiles are independent: run them in parallel (e.g. one array job per tile).
+mkdir -p laws
+for i in $(seq 0 9); do
+  .venv/bin/python scripts/fit_nulllaw.py reads --bam READS.bam --model MODEL \
+      --skip-records $((i * 30000)) --max-records 30000 --out laws/strip_$i.npz
+done
+ls laws/strip_*.npz > laws/strip_tiles.txt
+.venv/bin/python scripts/fit_nulllaw.py aggregate --model MODEL --manifest laws/strip_tiles.txt \
+    --out laws/strip_check --law-out MODEL.nulllaw_wr.json
 
-# 3. Freeze model and laws into a read-only release directory, with checksums
+# 3. Regeneration law: the same, over the positions the strip law strips, standardized per strand
+for i in $(seq 0 9); do
+  .venv/bin/python scripts/fit_nulllaw.py reads --bam READS.bam --model MODEL \
+      --skip-records $((i * 30000)) --max-records 30000 --out laws/regen_$i.npz \
+      --population stripped --strip-law MODEL.nulllaw_wr.json --standardize-strands
+done
+ls laws/regen_*.npz > laws/regen_tiles.txt
+.venv/bin/python scripts/fit_nulllaw.py aggregate --model MODEL --manifest laws/regen_tiles.txt \
+    --out laws/regen_check --law-out MODEL.nulllaw_wr.stripped_u.pad10gap0.json
+
+# 4. Freeze model and laws into a read-only release directory, with checksums
 .venv/bin/python scripts/freeze_release.py --model MODEL --strip-law MODEL.nulllaw_wr.json \
     --regen-law MODEL.nulllaw_wr.stripped_u.pad10gap0.json --out RELEASE_DIR
 ```
 
-Fitting takes hours and is meant for a cluster.
+Notes:
+- The released model used 300,000 reads (10 tiles of 30,000) for each law. Each `aggregate` writes the law fitted
+  on all tiles, and a calibration check (fitted on even-numbered reads, tested on odd ones) in
+  `laws/*_check.json`.
+- The regeneration law's file name must end in `.padPgapG.json` matching the strip's padding and gap
+  (`pad10gap0` for the defaults), or regeneration will not find it.
+- The model records the chemistry of its training reads (binding kit, sequencing kit, basecaller version, frame
+  rate). The strip refuses a BAM of any other chemistry unless told `--allow-model-mismatch`.
+- Each step takes hours on a whole SMRT cell; the tiles and the context-model fit are meant for a cluster.
 
 ### Strip, verify, regenerate
 
@@ -134,6 +162,11 @@ Fitting takes hours and is meant for a cluster.
 Works on unaligned and aligned BAMs. Every output gets a JSON sidecar (`.strip.json`, `.regen.json`) with
 counts, sizes, timings and provenance.
 
+**What "safe to delete" means.** The check confirms that the stripped file holds everything the strip claims to
+keep, and that it regenerates. It does not mean the stripped kinetics were unimportant: once the original is gone,
+those measurements are gone, and only model draws come back. Whether that loss is acceptable depends on what the
+data will be used for (see [What compression loses](#what-compression-loses)).
+
 ### On a SLURM cluster: `ks-deploy`
 
 `ks-deploy` submits strip-and-verify, or regenerate, as one job each. It picks the model release that matches the
@@ -146,7 +179,7 @@ file you depend on:
 ```bash
 .venv/bin/python scripts/freeze_code_release.py --tag kineticscan-v1.0.0 --out CODE_DIR
 export KS_RELEASES_ROOT=/path/to/releases     # the directory holding your model release directories
-CODE_DIR/ks-deploy strip IN.bam OUTDIR        # last log line: SAFE TO DELETE ORIGINAL: yes|no
+CODE_DIR/ks-deploy strip IN.bam OUTDIR        # log ends: LOSSY: ... / SAFE TO DELETE ORIGINAL: yes|no
 CODE_DIR/ks-deploy regenerate OUTDIR/IN.stripped.bam OUTDIR --seed 0
 ```
 

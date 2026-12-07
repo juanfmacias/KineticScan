@@ -11,7 +11,8 @@ Usage (normally through `ks-deploy strip IN.bam OUTDIR`, which submits this as o
 3. verify_stripped.py --orig IN.bam --stripped OUT --release R
 4. OUTDIR/IN.deploy.json: code, packages, model release, input chemistry and programs, job, node, every step's
    command / exit / seconds / peak memory, sizes, and the verify verdict.
-The last line printed is "SAFE TO DELETE ORIGINAL: yes|no". Nothing is ever deleted.
+The last line printed is "SAFE TO DELETE ORIGINAL: yes|no", after a LOSSY line saying what "yes" does and does
+not mean: the kept data verified, while stripped positions are not recoverable. Nothing is ever deleted.
 """
 import argparse
 import json
@@ -95,6 +96,8 @@ def main():
                   node_features=D.node_features(), python=py)
     S.write_json(record, rec_path)
     print(f"run record {rec_path}")
+    print("LOSSY: verified = every kept value and non-kinetics field matches the original; stripped positions "
+          "regenerate as model draws, not the original measurements")
     print(f"SAFE TO DELETE ORIGINAL: {'yes' if safe else 'no'}")
     sys.exit(0 if safe else 1)
 
