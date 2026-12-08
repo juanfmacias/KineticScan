@@ -1,0 +1,237 @@
+"""stripped_to_bed.py / kineticscan.keptbed: the kinetics a strip kept, as BED rows on the reference.
+
+Checks: every kept value is written once, at the right reference position and strand (the reference bases on the
+row's strand are the read's own bases at those indices); the labels are the strip's keep rule read backwards (F is
+exactly what keep_mask keeps only because of a flag, recomputed on the original BAM); rows split at insertions and
+deletions, and clipped or inserted bases are counted, not written; the output is sorted, tabix-indexed and carries
+its provenance; inputs that are not stripped or not aligned are refused."""
+import gzip
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pysam
+import pytest
+
+HERE = os.path.dirname(__file__)
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(ROOT, "src")); sys.path.insert(0, HERE)
+from kineticscan import keptbed as KB, stripregen as SR, sitectx as S  # noqa: E402
+from test_stripregen import setup  # noqa: E402,F401  (module fixture: model, law, synthetic BAM, stripped BAM)
+
+COMP = str.maketrans("ACGT", "TGCA")
+
+
+def _rows(path):
+    out = []
+    with gzip.open(path, "rt") as fh:
+        for line in fh:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            out.append(dict(chrom=f[0], start=int(f[1]), end=int(f[2]), read=f[3], strand=f[5], kin=f[6],
+                            idx=int(f[7]), why=f[8], ipd=list(map(int, f[9].split(","))),
+                            pw=list(map(int, f[10].split(",")))))
+    return out
+
+
+def _by_index(rows):
+    """{(read, kin): {strand index: (ref pos, label, ipd, pw)}}"""
+    d = {}
+    for r in rows:
+        n = r["end"] - r["start"]
+        asc = r["strand"] == "+"            # strand index runs with the reference on '+' rows, against it on '-'
+        for j in range(n):
+            i = r["idx"] + j if asc else r["idx"] + n - 1 - j
+            assert i not in d.get((r["read"], r["kin"]), {}), "a kept value written twice"
+            d.setdefault((r["read"], r["kin"]), {})[i] = (r["start"] + j, r["why"][j], r["ipd"][j], r["pw"][j])
+    return d
+
+
+@pytest.fixture(scope="module")
+def bed(setup, tmp_path_factory):  # noqa: F811
+    out = str(tmp_path_factory.mktemp("keptbed") / "kept.bed.gz")
+    res = KB.convert(setup["stripped"], out, argv=["test"])
+    return dict(out=out, res=res, rows=_rows(out))
+
+
+def _primaries(path):
+    with pysam.AlignmentFile(path) as b:
+        return [r for r in b.fetch(until_eof=True) if not (r.is_unmapped or r.is_supplementary or r.is_secondary)]
+
+
+def test_every_kept_value_is_written_once(setup, bed):  # noqa: F811
+    d = _by_index(bed["rows"])
+    total = 0
+    for rec in _primaries(setup["stripped"]):
+        L = rec.query_length
+        for kin, ivt, it, pt in (("f", "Xf", "Xi", "Xp"), ("r", "Xr", "Xj", "Xq")):
+            k = np.flatnonzero(SR.decode_intervals(np.asarray(rec.get_tag(ivt)), L))
+            if k.size == 0:
+                continue
+            got = d[(rec.query_name, kin)]
+            assert sorted(got) == k.tolist()
+            fi = SR._to_frames(np.asarray(rec.get_tag(it))).astype(int)
+            fp = SR._to_frames(np.asarray(rec.get_tag(pt))).astype(int)
+            assert [got[i][2] for i in k] == fi.tolist() and [got[i][3] for i in k] == fp.tolist()
+            total += k.size
+    c = bed["res"]["counts"]
+    assert sum(c["bases_written"].values()) == total > 0
+    assert sum(c["bases_insertion"].values()) == sum(c["bases_softclip"].values()) == 0
+    assert c["records_supplementary_or_secondary"] == 1
+
+
+def test_rows_are_consistent(bed):
+    for r in bed["rows"]:
+        n = r["end"] - r["start"]
+        assert n == len(r["why"]) == len(r["ipd"]) == len(r["pw"]) > 0
+        assert set(r["why"]) <= set(KB.LABELS)
+
+
+def test_strand_and_position(setup, bed):  # noqa: F811
+    """The reference bases on the row's strand equal the read's own bases at those strand indices."""
+    recs = {r.query_name: r for r in _primaries(setup["stripped"])}
+    fa = pysam.FastaFile(setup["fa"])
+    n = ok = 0
+    for r in bed["rows"]:
+        rec = recs[r["read"]]
+        native = rec.query_sequence[::-1].translate(COMP) if rec.is_reverse else rec.query_sequence
+        strand_seq = native if r["kin"] == "f" else native[::-1].translate(COMP)
+        m = r["end"] - r["start"]
+        own = strand_seq[r["idx"]:r["idx"] + m]
+        ref = fa.fetch(r["chrom"], r["start"], r["end"]).upper()
+        ref_on_strand = ref if r["strand"] == "+" else ref[::-1].translate(COMP)
+        n += m; ok += sum(a == b for a, b in zip(own, ref_on_strand))
+    assert n > 0 and ok == n
+    assert {r["strand"] for r in bed["rows"]} == {"+", "-"}
+    assert {(r["strand"], r["kin"]) for r in bed["rows"]} == {("+", "f"), ("-", "f"), ("+", "r"), ("-", "r")}
+
+
+def test_labels_are_the_keep_rule(setup, bed):  # noqa: F811
+    """F = kept only because of a flag (keep_mask on the original kinetics); C, U, M, X recomputed from sequence."""
+    st = KB.strip_settings(pysam.AlignmentFile(setup["stripped"]).header.to_dict())
+    d = _by_index(bed["rows"])
+    model, law = setup["model"], setup["law"]
+    seen = {x: 0 for x in KB.LABELS}
+    for rec in _primaries(setup["bam"]):
+        for name, ipd, pw, n, codes in SR._strands(rec):
+            if ipd is None:
+                continue
+            got = d.get((rec.query_name, name), {})
+            lab = {i: v[1] for i, v in got.items()}
+            if n < st["min_passes"]:
+                assert set(lab.values()) <= {"L"}
+                continue
+            so = SR.strand_obs(model, codes, ipd, pw, n)
+            keep, _ = SR.keep_mask(model, law, so, st["tau"], st["pad"], st["gap"])
+            margin = SR.dilate(so["cg"], st["cg_extra"]) & so["modelled"]
+            exp = np.full(codes.size, "", object)
+            exp[keep & so["tested"] & ~margin] = "F"
+            exp[margin & ~so["cg"] & ~so["censored"]] = "M"
+            exp[so["modelled"] & so["censored"] & ~so["cg"]] = "X"
+            exp[so["modelled"] & so["cg"]] = "C"
+            exp[~so["modelled"]] = "U"
+            kept = np.flatnonzero(exp != "")
+            assert sorted(lab) == kept.tolist(), rec.query_name
+            assert [lab[i] for i in kept] == exp[kept].tolist()
+            for v in lab.values():
+                seen[v] += 1
+    assert seen["F"] > 0 and seen["C"] > 0 and seen["U"] > 0 and seen["M"] > 0
+
+
+def test_low_pass_strand_is_all_L():
+    st = dict(A=3, min_passes=3, cg_extra=2)
+    codes = np.array([0, 1, 2, 3] * 10, np.uint8)
+    assert (KB.labels(codes, np.zeros(40, bool), 2, st) == 0).all()
+    lab = KB.labels(codes, np.zeros(40, bool), 5, st)
+    assert (lab[:3] == 1).all() and (lab[-3:] == 1).all()          # U at the ends
+
+
+def _rewrite_one(src, dst, cigar, reverse=False):
+    """The first primary record of src with a new CIGAR (same query length), alone in dst."""
+    with pysam.AlignmentFile(src) as b:
+        hdr = b.header
+        rec = next(r for r in b.fetch(until_eof=True) if not (r.is_supplementary or r.is_secondary))
+        d = rec.to_dict()
+    d["cigar"] = cigar
+    flag = int(d["flag"]) & ~16
+    d["flag"] = str(flag | (16 if reverse else 0))
+    new = pysam.AlignedSegment.from_dict(d, hdr)
+    new.set_tag("SA", None)
+    with pysam.AlignmentFile(dst, "wb", header=hdr) as o:
+        o.write(new)
+    pysam.index(dst)
+    return new
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_indels_and_clips(setup, tmp_path, reverse):  # noqa: F811
+    with pysam.AlignmentFile(setup["stripped"]) as b:
+        L = next(r for r in b.fetch(until_eof=True) if not r.is_supplementary).query_length
+    cig = f"7S100M5I200M4D{L - 7 - 100 - 5 - 200 - 9}M9S"
+    src = str(tmp_path / "one.bam")
+    rec = _rewrite_one(setup["stripped"], src, cig, reverse)
+    out = str(tmp_path / "one.bed.gz")
+    res = KB.convert(src, out, argv=["test"])
+    c = res["counts"]
+    kept = sum(int(SR.decode_intervals(np.asarray(rec.get_tag(t)), L).sum()) for t in ("Xf", "Xr"))
+    written, ins, clip = (sum(c[k].values()) for k in ("bases_written", "bases_insertion", "bases_softclip"))
+    assert written + ins + clip == kept and written > 0
+    rpos = KB.ref_positions(rec)
+    q_ins = set(range(107, 112)); q_clip = set(range(7)) | set(range(L - 9, L))
+    # the expected unplaced counts, from the kept masks mapped to query positions
+    exp_ins = exp_clip = 0
+    for name, t in (("f", "Xf"), ("r", "Xr")):
+        k = np.flatnonzero(SR.decode_intervals(np.asarray(rec.get_tag(t)), L))
+        native = k if name == "f" else L - 1 - k
+        q = native if not rec.is_reverse else L - 1 - native
+        exp_ins += sum(int(x) in q_ins for x in q); exp_clip += sum(int(x) in q_clip for x in q)
+    assert (ins, clip) == (exp_ins, exp_clip)
+    rows = _rows(out)
+    del_start = rec.reference_start + 300
+    for r in rows:
+        assert r["end"] - r["start"] == len(r["ipd"])
+        assert not (r["start"] < del_start + 4 and r["end"] > del_start)     # no row spans or enters the deletion
+        assert not (r["start"] < rec.reference_start + 100 < r["end"])      # nor runs across the insertion point
+    assert (rpos >= 0).sum() == L - 7 - 5 - 9
+
+
+def test_sorted_indexed_and_provenance(setup, bed):  # noqa: F811
+    starts = [(r["chrom"], r["start"]) for r in bed["rows"]]
+    assert starts == sorted(starts)
+    assert os.path.exists(bed["out"] + ".tbi")
+    with pysam.TabixFile(bed["out"]) as t:
+        hits = list(t.fetch("chrT", 10_000, 10_100))
+        assert hits and all(int(h.split("\t")[1]) < 10_100 and int(h.split("\t")[2]) > 10_000 for h in hits)
+        head = "\n".join(t.header)
+    assert "BINDINGKIT=102-739-100" in head and "#kineticscan-strip\t" in head and "fingerprint=" in head
+    assert "#slurm_job_id" in head and "#labels" in head
+    s = json.load(open(bed["out"] + ".summary.json"))
+    assert s["counts"]["rows"] == len(bed["rows"]) and s["provenance"]["kineticscan_commit"]
+
+
+def test_refuses_unstripped_and_unaligned(setup, tmp_path):  # noqa: F811
+    with pytest.raises(KB.KeptBedError, match="not a stripped BAM"):
+        KB.convert(setup["bam"], str(tmp_path / "a.bed.gz"), argv=["test"])
+    un = str(tmp_path / "unaligned.bam")
+    with pysam.AlignmentFile(setup["stripped"]) as b:
+        h = b.header.to_dict()
+        h.pop("SQ"); h["HD"] = dict(VN="1.6", SO="unknown")
+        recs = [r.to_dict() for r in b.fetch(until_eof=True)][:3]
+    hdr = pysam.AlignmentHeader.from_dict(h)
+    with pysam.AlignmentFile(un, "wb", header=hdr) as o:
+        for d in recs:
+            d.update(ref_name="*", ref_pos="0", cigar="*", flag=str(4), next_ref_name="*", next_ref_pos="0")
+            o.write(pysam.AlignedSegment.from_dict(d, hdr))
+    with pytest.raises(KB.KeptBedError, match="not aligned"):
+        KB.convert(un, str(tmp_path / "b.bed.gz"), argv=["test"])
+
+
+def test_script_runs(setup, tmp_path):  # noqa: F811
+    out = str(tmp_path / "s.bed.gz")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "stripped_to_bed.py"), "--in",
+                        setup["stripped"], "--out", out], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "rows" in r.stdout and os.path.exists(out + ".tbi")
