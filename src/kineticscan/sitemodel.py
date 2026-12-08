@@ -272,22 +272,42 @@ def _groups(chroms: List[str], ref: str, n: int) -> List[List[Tuple[str, int]]]:
 
 
 def _run_phase(phase, g, groups, threads, tmpdir, log):
+    """Groups run in any order, but their sums are added in group order: floating-point addition depends on order,
+    so adding them as workers finish made two runs differ in the last bits (enough to move an observation across a
+    winsorizing bound). The groups depend on `threads`, so the result is bit-reproducible for a given thread count."""
     jobs = [(phase, gi, grp, tmpdir) for gi, grp in enumerate(groups)]
-    tot = None; allstats = {}
+    tot = None; stats_by_group: Dict[int, Dict] = {}
+    done: Dict[int, str] = {}
+    nxt = 0
+
+    def merge(path):
+        nonlocal tot
+        with np.load(path) as z:
+            if tot is None:
+                tot = {k: (z[k].astype(np.int64) if z[k].dtype == np.int32 else z[k].copy())
+                       for k in z.files}
+            else:
+                for k in z.files:
+                    tot[k] += z[k]
+        os.remove(path)
+
     with Pool(threads, initializer=_init, initargs=(g,)) as pool:
-        for path, st in pool.imap_unordered(_work, jobs):
+        for gi, (path, st) in pool.imap_unordered(_work_indexed, jobs):
             for c, v in st.items():
                 log(f"    {c}: {v}")
-            allstats.update(st)
-            with np.load(path) as z:
-                if tot is None:
-                    tot = {k: (z[k].astype(np.int64) if z[k].dtype == np.int32 else z[k].copy())
-                           for k in z.files}
-                else:
-                    for k in z.files:
-                        tot[k] += z[k]
-            os.remove(path)
+            stats_by_group[gi] = st
+            done[gi] = path
+            while nxt in done:                      # add each group once every group before it is in
+                merge(done.pop(nxt)); nxt += 1
+    assert not done and nxt == len(jobs)
+    allstats = {}
+    for gi in range(len(jobs)):
+        allstats.update(stats_by_group[gi])
     return tot, allstats
+
+
+def _work_indexed(args):
+    return args[1], _work(args)
 
 
 # --------------------------------------------------------------------------- #

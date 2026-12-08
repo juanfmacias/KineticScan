@@ -101,7 +101,26 @@ Compression needs three fitted files:
 - a **strip law**: the null distribution used to flag unexpected kinetics;
 - a **regeneration law**: the distribution regenerated values are drawn from.
 
-Fit them on reads from the same chemistry you will compress, then freeze them into a release directory.
+Fit them on reads from the same chemistry you will compress, then freeze them into a release directory. One
+command does all of it:
+
+```bash
+.venv/bin/python scripts/train_release.py --aligned ALIGNED.bam --ref REF.fa --out RELEASE_DIR [--reads READS.bam]
+```
+
+`--aligned` is pbmm2 output (without `--strip`, so the kinetics tags survive), sorted and indexed. The two laws
+are fitted on the first 300,000 primary records of `--reads` (default: `--aligned`), in tiles of 30,000 run in
+parallel. The next 30,000 records are a held-out calibration check, and the release is frozen only if it passes.
+Intermediate files and a run record (every step's command, exit status and time) are kept in `RELEASE_DIR.work/`;
+`--resume` continues an interrupted run. On a SLURM cluster, `./ks-train` submits the same command as one job
+(`KS_CPUS`, default 16; `KS_MEM`, default 128G; `KS_PARTITION`, `KS_CONSTRAINT`). A whole SMRT cell takes several
+hours on 8–16 CPUs and needs about 120 GB of memory for the context model.
+
+Training is reproducible for a given `--threads`: the same inputs and thread count give exactly the same model
+arrays and laws (only the provenance, such as host, job and paths, differs). A different thread count groups the
+chromosomes differently, which changes floating-point sums in their last bits.
+
+The command runs these steps, which can also be run by hand:
 
 ```bash
 # 1. Context model, from an aligned HiFi BAM (align with pbmm2 without --strip, so the kinetics tags survive)
