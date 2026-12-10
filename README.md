@@ -45,7 +45,8 @@ system-wide.
 Each base on each strand is either **kept** (stored exactly) or **stripped** (dropped, and regenerated later).
 
 Kept:
-- every base within about 12 bases of a CpG, so methylation can be re-called from the real kinetics;
+- every base within about 12 bases of a CpG, so methylation can be re-called from the real kinetics (30 bases
+  with `--cg-extra 21`, which Jasmine 5hmC needs; see [What compression loses](#what-compression-loses));
 - every base whose kinetics the model flags as unexpected (p < 10⁻³ for slow or fast IPD or PW), plus 10 bases
   either side;
 - bases the model cannot assess (near read ends, non-ACGT context) and codec-capped values.
