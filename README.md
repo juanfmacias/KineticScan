@@ -88,8 +88,17 @@ A regenerated BAM is **not** the original. Before deleting an original, accept t
    - Per CpG site (pb-CpG-tools, about 5x coverage), mean methylation changes by −0.005 percentage points, far
      below sampling noise.
    - The change has a direction: about 0.005 percentage points fewer CpGs are called methylated.
-3. **5hmC calls are not reproduced.** Jasmine reads 5hmC from a wider window (about 20–30 bases) than the one
-   kept, and about 28% of 5hmC calls change. Do not use Jasmine 5hmC on regenerated files.
+3. **5hmC calls are not reproduced by default.** Jasmine reads 5hmC from a wider window (about 20–30 bases) than
+   the one kept, so about 28% of 5hmC calls change. Do not use Jasmine 5hmC on files regenerated with the
+   default settings.
+   - **The fix:** if you need 5hmC calls to survive, strip with `--cg-extra 21`. This keeps the real kinetics from
+     30 bases before to 31 after every CpG.
+   - **What it gives:** on 10,000 HG02486 reads, 0.2% of 5hmC calls changed. The mean shift was 0.13, the same
+     as the difference between two regenerations.
+   - **What it costs:** 43% of positions kept instead of 25%. The stripped CRAM is 0.38 of the original BAM
+     instead of 0.27; the stripped BAM is 0.52 instead of 0.37.
+   - **A caveat:** on that sample, Jasmine's 5hmC calls were not supported by ONT 5hmC from the same person. The
+     option keeps Jasmine's output stable; it does not make the calls more accurate.
 
 These were measured on one chemistry, with Jasmine and pb-CpG-tools only. No other downstream tool has been
 tested on regenerated files.
@@ -204,6 +213,9 @@ CODE_DIR/ks-deploy regenerate OUTDIR/IN.stripped.bam OUTDIR --seed 0
 
 From a plain checkout it refuses unless given `--allow-dev`, and then never reports an original as safe to
 delete. Job settings come from `KS_PARTITION`, `KS_CONSTRAINT`, `KS_CPUS`, `KS_MEM` and `KS_LOGDIR`.
+`ks-deploy strip ... --cg-extra 21` keeps the real kinetics from 30 bases before to 31 after every CpG, so
+Jasmine 5hmC survives regeneration (see [What compression loses](#what-compression-loses)). The value is
+recorded in the `.deploy.json` and in the stripped file's header, and regeneration needs no option.
 
 ### The kept kinetics as BED
 

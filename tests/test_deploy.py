@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+import numpy as np
+import pysam
 import pytest
 
 HERE = os.path.dirname(__file__)
@@ -173,6 +175,38 @@ def test_deploy_strip_is_a_verified_release_run(setup, code, mrel, deployed, tmp
     direct = str(tmp_path / "direct.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", direct, "--release", mrel["R"], "--threads", "2")
     assert [_key(x) for x in _recs(direct)] == [_key(y) for y in _recs(deployed["stripped"])]
+
+
+def _kept_masks(path):
+    out = {}
+    with pysam.AlignmentFile(path, check_sq=False) as b:
+        for r in b.fetch(until_eof=True):
+            for t in ("Xf", "Xr"):
+                if r.has_tag(t):
+                    out[(r.query_name, r.flag, t)] = SR.decode_intervals(np.asarray(r.get_tag(t)), r.query_length)
+    return out
+
+
+def test_deploy_strip_cg_extra_option(setup, code, mrel, deployed, tmp_path):
+    """--cg-extra 21 (keep C-30..C+31) passes through ks-deploy to the strip, is recorded, verifies, and keeps a
+    superset of the default's positions."""
+    out = str(tmp_path / "wide")
+    r = _deploy(code, "strip", setup["bam"], out, "--releases-root", mrel["root"], "--threads", "2",
+                "--regen-records", "20", "--cg-extra", "21")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert r.stdout.strip().splitlines()[-1] == "SAFE TO DELETE ORIGINAL: yes"
+    rec = json.load(open(os.path.join(out, "in.deploy.json")))
+    assert rec["cg_extra"] == 21 and "--cg-extra" in rec["steps"][0]["command"]
+    assert json.load(open(os.path.join(deployed["out"], "in.deploy.json")))["cg_extra"] == 2
+    wide = os.path.join(out, "in.stripped.bam")
+    assert _sp(wide)["cg_extra"] == "21"
+    w, d = _kept_masks(wide), _kept_masks(deployed["stripped"])
+    assert w.keys() == d.keys()
+    assert all((w[k] | ~d[k]).all() for k in d)                       # every default-kept position is kept
+    assert sum(int(m.sum()) for m in w.values()) > sum(int(m.sum()) for m in d.values())
+    r = _deploy(code, "strip", setup["bam"], str(tmp_path / "neg"), "--releases-root", mrel["root"],
+                "--cg-extra", "-1")
+    assert r.returncode == 2 and "--cg-extra must be >= 0" in r.stderr
 
 
 def test_deploy_regenerate_restores_and_checks(code, mrel, deployed, tmp_path):

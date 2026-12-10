@@ -2,12 +2,14 @@
 """Strip one whole BAM with the deployed recipe and verify it.
 
 Usage (normally through `ks-deploy strip IN.bam OUTDIR`, which submits this as one sbatch job):
-  deploy_strip.py IN.bam OUTDIR [--release DIR | --releases-root DIR] [--threads N] [--allow-dev]
+  deploy_strip.py IN.bam OUTDIR [--release DIR | --releases-root DIR] [--threads N] [--cg-extra E] [--allow-dev]
 
 1. Checks, before anything runs: frozen code release at a tag and unmodified, numpy/pysam/scipy at their pins,
    OUTDIR/IN.stripped.bam absent, the input readable, not already stripped and carrying kinetics, and exactly one
    model release whose training chemistry covers every input read group.
 2. strip_kinetics.py --release R --threads N   (defaults: tau 1e-3, pad 10, gap 0, cg-extra 2, frame moments)
+   --cg-extra E widens the real kinetics kept around every CpG: 2 (default) keeps C-11..C+12, 21 keeps C-30..C+31,
+   which Jasmine's 5hmC needs to come back unchanged after regeneration (it costs about 1.4x the stripped size).
 3. verify_stripped.py --orig IN.bam --stripped OUT --release R
 4. OUTDIR/IN.deploy.json: code, packages, model release, input chemistry and programs, job, node, every step's
    command / exit / seconds / peak memory, sizes, and the verify verdict.
@@ -22,12 +24,23 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "src"))
-from kineticscan import deploy as D, release as REL, sitectx as S  # noqa: E402
+import pysam  # noqa: E402
+
+from kineticscan import deploy as D, release as REL, sitectx as S, stripregen as SR  # noqa: E402
 
 
 def out_name(inp: str) -> str:
     b = os.path.basename(inp)
     return (b[:-4] if b.endswith(".bam") else b)
+
+
+def strip_cg_extra(stripped: str):
+    """The CpG margin the strip used, from its header (None if there is no stripped file)."""
+    if not os.path.exists(stripped):
+        return None
+    with pysam.AlignmentFile(stripped, check_sq=False) as b:
+        sp = SR.strip_params_from_header(b.header.to_dict()) or {}
+    return int(sp["cg_extra"]) if "cg_extra" in sp else None
 
 
 def main():
@@ -37,6 +50,9 @@ def main():
     ap.add_argument("--releases-root", default=D.DEFAULT_RELEASES_ROOT)
     ap.add_argument("--threads", type=int, default=D.threads_default(), help="default: the job's CPUs")
     ap.add_argument("--regen-records", type=int, default=200, help="records verify regenerates (default 200)")
+    ap.add_argument("--cg-extra", type=int, default=None,
+                    help="positions kept per side past the CpG mask (strip default 2: C-11..C+12; "
+                         "21: C-30..C+31, keeps Jasmine 5hmC through regeneration)")
     ap.add_argument("--allow-dev", action="store_true", help="run from a development checkout (recorded)")
     a = ap.parse_args()
     t0 = time.time()
@@ -45,6 +61,8 @@ def main():
     rec_path = os.path.join(a.outdir, name + ".deploy.json")
     try:
         pre = D.preflight(a.allow_dev)
+        if a.cg_extra is not None and a.cg_extra < 0:
+            raise D.DeployError("--cg-extra must be >= 0")
         for p in (out, rec_path):
             if os.path.exists(p):
                 raise D.DeployError(f"{p} exists; refusing to overwrite")
@@ -63,8 +81,11 @@ def main():
     print(f"code {pre['code']['kind']} {pre['code']['tag']} {pre['code']['commit'][:12]}; model release "
           f"{rel['_dir']}; threads {a.threads}", flush=True)
     py = sys.executable
-    steps = [D.run_step("strip", [py, os.path.join(ROOT, "scripts", "strip_kinetics.py"), "--in", a.inp,
-                                  "--out", out, "--release", rel["_dir"], "--threads", str(a.threads)])]
+    strip_cmd = [py, os.path.join(ROOT, "scripts", "strip_kinetics.py"), "--in", a.inp, "--out", out,
+                 "--release", rel["_dir"], "--threads", str(a.threads)]
+    if a.cg_extra is not None:
+        strip_cmd += ["--cg-extra", str(a.cg_extra)]
+    steps = [D.run_step("strip", strip_cmd)]
     verdict = None
     if steps[-1]["exit_code"] == 0:
         steps.append(D.run_step("verify", [py, os.path.join(ROOT, "scripts", "verify_stripped.py"), "--orig", a.inp,
@@ -87,6 +108,7 @@ def main():
                   why_not_safe=None if safe else ("development run" if not pre["release_run"] and verdict and
                                                    verdict["safe_to_delete_original"] else "a step or verify failed"),
                   verify=verdict, steps=steps, sizes=sizes, seconds=round(time.time() - t0, 1), threads=a.threads,
+                  cg_extra=strip_cg_extra(out),
                   model_release=dict(dir=rel["_dir"], manifest_sha256=rel["_sha256"],
                                      model_fingerprint=rel.get("model_fingerprint")),
                   input_read_groups=rgs, input_programs=programs,
