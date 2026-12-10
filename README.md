@@ -245,6 +245,15 @@ its reference position, as a bgzip-compressed, tabix-indexed BED:
   thread count.
 - **Size:** for one Revio cell, 65 GB aligned, the BED is 18.6 GB (0.29× the original BAM). It took 1 h 49 min
   on 16 CPUs.
+- **Querying a region:** the BED is tabix-indexed, so `tabix` returns every row overlapping an interval:
+
+  ```bash
+  tabix KEPT.bed.gz chr20:30000000-30000200
+  ```
+
+  Add `-h` to print the header lines too. They record the input, the read group, the program chain, the strip
+  settings and the label meanings. `--contigs chrM` converts only the listed contigs, which gives a quick look
+  before running the whole genome.
 
 ## Per-base kinetics scoring
 
