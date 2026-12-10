@@ -50,11 +50,45 @@ def _by_index(rows):
     return d
 
 
+def _indexed(path):
+    if not os.path.exists(path + ".bai"):
+        pysam.index(path)
+    return path
+
+
 @pytest.fixture(scope="module")
 def bed(setup, tmp_path_factory):  # noqa: F811
     out = str(tmp_path_factory.mktemp("keptbed") / "kept.bed.gz")
-    res = KB.convert(setup["stripped"], out, argv=["test"])
+    res = KB.convert(_indexed(setup["stripped"]), out, argv=["test"], chunk_bp=10**9)    # one piece, one process
     return dict(out=out, res=res, rows=_rows(out))
+
+
+def _text(path):
+    with gzip.open(path, "rt") as fh:
+        return fh.read()
+
+
+@pytest.mark.parametrize("threads,chunk_bp", [(1, 997), (3, 997), (4, 4_000), (2, 10**9)])
+def test_pieces_and_processes_do_not_change_the_output(setup, bed, tmp_path, threads, chunk_bp):  # noqa: F811
+    """Pieces far shorter than a read (997 bp vs 4 kb reads) put every read across several boundaries."""
+    out = str(tmp_path / "p.bed.gz")
+    res = KB.convert(_indexed(setup["stripped"]), out, argv=["test"], threads=threads, chunk_bp=chunk_bp)
+    assert _text(out) == _text(bed["out"])
+    assert res["counts"] == bed["res"]["counts"]
+    assert not os.path.exists(out + ".parts")
+    with pysam.TabixFile(out) as t:
+        assert len(list(t.fetch("chrT", 10_000, 10_100))) == len(list(pysam.TabixFile(bed["out"]).fetch(
+            "chrT", 10_000, 10_100))) > 0
+
+
+def test_refuses_unindexed_and_unknown_contig(setup, tmp_path):  # noqa: F811
+    src = str(tmp_path / "noidx.bam")
+    with open(setup["stripped"], "rb") as a, open(src, "wb") as b:
+        b.write(a.read())
+    with pytest.raises(KB.KeptBedError, match="no index"):
+        KB.convert(src, str(tmp_path / "a.bed.gz"), argv=["test"])
+    with pytest.raises(KB.KeptBedError, match="not in the input header"):
+        KB.convert(_indexed(setup["stripped"]), str(tmp_path / "b.bed.gz"), argv=["test"], contigs=["chrZ"])
 
 
 def _primaries(path):
@@ -232,6 +266,7 @@ def test_refuses_unstripped_and_unaligned(setup, tmp_path):  # noqa: F811
 def test_script_runs(setup, tmp_path):  # noqa: F811
     out = str(tmp_path / "s.bed.gz")
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "stripped_to_bed.py"), "--in",
-                        setup["stripped"], "--out", out], capture_output=True, text=True)
+                        _indexed(setup["stripped"]), "--out", out, "--threads", "2", "--chunk-bp", "5000"],
+                       capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
     assert "rows" in r.stdout and os.path.exists(out + ".tbi")

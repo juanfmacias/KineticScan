@@ -205,6 +205,34 @@ CODE_DIR/ks-deploy regenerate OUTDIR/IN.stripped.bam OUTDIR --seed 0
 From a plain checkout it refuses unless given `--allow-dev`, and then never reports an original as safe to
 delete. Job settings come from `KS_PARTITION`, `KS_CONSTRAINT`, `KS_CPUS`, `KS_MEM` and `KS_LOGDIR`.
 
+### The kept kinetics as BED
+
+For a stripped file made from aligned, sorted and indexed reads, `stripped_to_bed.py` writes every kept value at
+its reference position, as a bgzip-compressed, tabix-indexed BED:
+
+```bash
+.venv/bin/python scripts/stripped_to_bed.py --in STRIPPED_ALIGNED.bam --out KEPT.bed.gz --threads 16
+```
+
+- **Rows:** one per run of kept bases that are consecutive both in the read and on the reference. The columns are
+  `chrom start end read 0 strand kin idx why ipd pw`.
+  - `kin` names the kinetics array: `f` for fi/fp, `r` for ri/rp.
+  - `strand` is the reference strand of the bases those values belong to.
+  - `ipd` and `pw` are frames, listed in reference order.
+- **`why`:** one letter per base, saying why it was kept:
+  - `L` low-pass strand;
+  - `U` unmodelled;
+  - `C` CpG window;
+  - `X` capped value;
+  - `M` CpG margin;
+  - `F` flagged, or padding around a flag.
+- **Bases with no reference position:** kept bases in insertions and soft clips are counted in
+  `KEPT.bed.gz.summary.json` but not written.
+- **Parallel runs:** the reference is converted in pieces by `--threads` processes. The rows are the same for any
+  thread count.
+- **Size:** for one Revio cell, 65 GB aligned, the BED is 18.6 GB (0.29× the original BAM). It took 1 h 49 min
+  on 16 CPUs.
+
 ## Per-base kinetics scoring
 
 ### Aligned reads

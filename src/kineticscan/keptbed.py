@@ -23,6 +23,7 @@ import heapq
 import json
 import os
 import sys
+from multiprocessing import Pool
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -89,13 +90,18 @@ def labels(codes: np.ndarray, capped: np.ndarray, n: int, st: Dict) -> np.ndarra
     return lab
 
 
-def record_rows(rec, st: Dict, counts: Dict) -> List[Tuple[int, str]]:
-    """(start, line) for one primary, mapped, stripped record; updates counts."""
+def record_rows(rec, st: Dict, counts: Dict, lo: int = 0, hi: Optional[int] = None,
+                own: bool = True) -> List[Tuple[int, str]]:
+    """(start, line) for one primary, mapped, stripped record, keeping rows that start in [lo, hi); updates counts.
+
+    own: the record starts in [lo, hi), so its unplaced bases (insertions, soft clips) are counted here. A record
+    that crosses a chunk boundary is read by every chunk it overlaps; each writes and counts only its own rows."""
+    hi = np.iinfo(np.int64).max if hi is None else hi
     codes = SR.native_codes(rec)
     L = codes.size
     rpos = ref_positions(rec)
     if rpos.size != L:
-        counts["records_length_mismatch"] += 1
+        counts["records_length_mismatch"] += own
         return []
     a0, a1 = rec.query_alignment_start, rec.query_alignment_end
     rows = []
@@ -119,14 +125,13 @@ def record_rows(rec, st: Dict, counts: Dict) -> List[Tuple[int, str]]:
         q = native if not rec.is_reverse else L - 1 - native
         r = rpos[q]
         plus = (name == "f") != rec.is_reverse
-        for j in range(len(LABELS)):
-            sel = lab == j
-            placed = sel & (r >= 0)
-            counts["bases_written"][LABELS[j]] += int(placed.sum())
-            un = sel & (r < 0)
+        if own:
+            un = r < 0
             clip = un & ((q < a0) | (q >= a1))
-            counts["bases_softclip"][LABELS[j]] += int(clip.sum())
-            counts["bases_insertion"][LABELS[j]] += int((un & ~clip).sum())
+            for j in range(len(LABELS)):
+                sel = lab == j
+                counts["bases_softclip"][LABELS[j]] += int((sel & clip).sum())
+                counts["bases_insertion"][LABELS[j]] += int((sel & un & ~clip).sum())
         m = r >= 0
         k, r, lab, fi, fp = k[m], r[m], lab[m], fi[m], fp[m]
         if k.size == 0:
@@ -135,13 +140,20 @@ def record_rows(rec, st: Dict, counts: Dict) -> List[Tuple[int, str]]:
         k, r, lab, fi, fp = k[o], r[o], lab[o], fi[o], fp[o]
         step = 1 if plus else -1
         brk = np.flatnonzero((np.diff(r) != 1) | (np.diff(k) != step)) + 1
+        starts, ends = np.concatenate([[0], brk]), np.concatenate([brk, [k.size]])
+        mine = (r[starts] >= lo) & (r[starts] < hi)              # rows that start in this chunk
+        if not mine.any():
+            continue
+        wb = np.bincount(lab[np.repeat(mine, ends - starts)], minlength=len(LABELS))
+        for j in range(len(LABELS)):
+            counts["bases_written"][LABELS[j]] += int(wb[j])
         strand = "+" if plus else "-"
-        for s, e in zip(np.concatenate([[0], brk]), np.concatenate([brk, [k.size]])):
+        for s, e in zip(starts[mine], ends[mine]):
             line = "\t".join((rec.reference_name, str(r[s]), str(r[e - 1] + 1), rec.query_name, "0", strand, name,
                               str(int(k[s:e].min())), "".join(LABELS[x] for x in lab[s:e]),
                               ",".join(map(str, fi[s:e])), ",".join(map(str, fp[s:e]))))
             rows.append((int(r[s]), line))
-        counts["rows"] += int(brk.size + 1)
+        counts["rows"] += int(mine.sum())
     return rows
 
 
@@ -162,50 +174,146 @@ def header_lines(inp: str, hdr: Dict, st: Dict, prov: Dict, argv: List[str]) -> 
     return out
 
 
+def _new_counts() -> Dict:
+    return dict(records=0, records_primary=0, records_supplementary_or_secondary=0, records_unmapped=0,
+                records_length_mismatch=0, rows=0,
+                bases_written={x: 0 for x in LABELS}, bases_insertion={x: 0 for x in LABELS},
+                bases_softclip={x: 0 for x in LABELS})
+
+
+def _add_counts(tot: Dict, c: Dict) -> None:
+    for k, v in c.items():
+        if isinstance(v, dict):
+            for x, n in v.items():
+                tot[k][x] += n
+        else:
+            tot[k] += v
+
+
+def chunks(hdr: Dict, chunk_bp: int, contigs: Optional[List[str]] = None) -> List[Tuple[str, int, int]]:
+    """(contig, lo, hi) pieces of at most chunk_bp, in header order."""
+    out = []
+    for sq in hdr["SQ"]:
+        if contigs is None or sq["SN"] in contigs:
+            out.extend((sq["SN"], lo, min(lo + chunk_bp, sq["LN"])) for lo in range(0, sq["LN"], chunk_bp))
+    return out
+
+
+# the 28-byte empty BGZF block that ends a bgzip file; parts are joined without it and it is written once at the end
+_BGZF_EOF = bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")
+
+
+def _bgzf_write(path: str, lines) -> None:
+    fh = pysam.BGZFile(path, "wb")
+    try:
+        buf: List[str] = []
+        for line in lines:
+            buf.append(line)
+            if len(buf) >= 10_000:
+                fh.write(("\n".join(buf) + "\n").encode()); buf = []
+        if buf:
+            fh.write(("\n".join(buf) + "\n").encode())
+    finally:
+        fh.close()
+
+
+def _chunk_lines(inp: str, st: Dict, chrom: str, lo: int, hi: int, counts: Dict):
+    """BED lines of the rows that start in chrom:[lo, hi), in (start, record order, row order)."""
+    heap: List[Tuple[int, int, str]] = []
+    seq = 0
+    with pysam.AlignmentFile(inp, "rb", check_sq=False) as b:
+        for rec in b.fetch(chrom, lo, hi):
+            pos = rec.reference_start
+            own = lo <= pos < hi                       # each record is counted by the chunk it starts in
+            counts["records"] += own
+            if rec.is_unmapped:
+                counts["records_unmapped"] += own
+                continue
+            while heap and heap[0][0] < pos:           # later records' rows all start at or after pos
+                yield heapq.heappop(heap)[2]
+            if rec.is_supplementary or rec.is_secondary:
+                counts["records_supplementary_or_secondary"] += own
+                continue
+            counts["records_primary"] += own
+            for start, line in record_rows(rec, st, counts, lo, hi, own):
+                heapq.heappush(heap, (start, seq, line)); seq += 1
+    while heap:
+        yield heapq.heappop(heap)[2]
+
+
+def _chunk_work(args):
+    inp, st, chrom, lo, hi, path = args
+    counts = _new_counts()
+    _bgzf_write(path, _chunk_lines(inp, st, chrom, lo, hi, counts))
+    return path, counts
+
+
+def _append_bgzf(dst, path: str) -> None:
+    """Append a bgzip file to dst without its end-of-file block, then remove it."""
+    data_end = os.path.getsize(path) - len(_BGZF_EOF)
+    with open(path, "rb") as fh:
+        fh.seek(data_end)
+        if fh.read() != _BGZF_EOF:
+            raise KeptBedError(f"{path} does not end in a BGZF end-of-file block")
+        fh.seek(0)
+        left = data_end
+        while left:
+            b = fh.read(min(left, 1 << 24))
+            dst.write(b); left -= len(b)
+    os.remove(path)
+
+
 def convert(inp: str, out_bed_gz: str, summary: Optional[str] = None, argv: Optional[List[str]] = None,
-            max_records: Optional[int] = None) -> Dict:
-    """Write out_bed_gz (bgzip, tabix-indexed) and the summary JSON (default: out_bed_gz + '.summary.json')."""
+            threads: int = 1, chunk_bp: int = 10_000_000, contigs: Optional[List[str]] = None) -> Dict:
+    """Write out_bed_gz (bgzip, tabix-indexed) and the summary JSON (default: out_bed_gz + '.summary.json').
+
+    The reference is cut into pieces of chunk_bp, converted by `threads` processes and joined in order. A row
+    belongs to the piece its start is in, so the text does not depend on threads or chunk_bp: rows sorted by
+    (contig, start, record order in the BAM, row order in the record). The input must be indexed.
+    contigs: convert only these (a quick look); records with no position are then not counted."""
     if not out_bed_gz.endswith(".gz"):
         raise KeptBedError("--out must end in .gz (the BED is bgzip-compressed and tabix-indexed)")
     summary = summary or out_bed_gz + ".summary.json"
     argv = argv if argv is not None else sys.argv
     with pysam.AlignmentFile(inp, "rb", check_sq=False) as b:
         hdr = b.header.to_dict()
-    if not hdr.get("SQ"):
-        raise KeptBedError("input has no @SQ lines: it is not aligned (strip the aligned BAM, not the reads)")
-    if hdr.get("HD", {}).get("SO") != "coordinate":
-        raise KeptBedError("input is not coordinate-sorted")
-    st = strip_settings(hdr)
-    prov = S.provenance(inp, dict(out=os.path.abspath(out_bed_gz)))
-    counts = dict(records=0, records_primary=0, records_supplementary_or_secondary=0, records_unmapped=0,
-                  records_length_mismatch=0, rows=0,
-                  bases_written={x: 0 for x in LABELS}, bases_insertion={x: 0 for x in LABELS},
-                  bases_softclip={x: 0 for x in LABELS})
-    plain = out_bed_gz[:-3]
-    heap: List[Tuple[int, int, int, str]] = []
-    seq = 0
-    with pysam.AlignmentFile(inp, "rb", check_sq=False) as b, open(plain, "w") as fh:
-        for line in header_lines(inp, hdr, st, prov, argv):
-            fh.write(line + "\n")
-        for rec in b.fetch(until_eof=True):
-            if max_records is not None and counts["records"] >= max_records:
-                break
-            counts["records"] += 1
-            if rec.is_unmapped:
-                counts["records_unmapped"] += 1
-                continue
-            tid, pos = rec.reference_id, rec.reference_start
-            while heap and (heap[0][0], heap[0][1]) < (tid, pos):
-                fh.write(heapq.heappop(heap)[3] + "\n")
-            if rec.is_supplementary or rec.is_secondary:
-                counts["records_supplementary_or_secondary"] += 1
-                continue
-            counts["records_primary"] += 1
-            for start, line in record_rows(rec, st, counts):
-                heapq.heappush(heap, (tid, start, seq, line)); seq += 1
-        while heap:
-            fh.write(heapq.heappop(heap)[3] + "\n")
-    pysam.tabix_index(plain, preset="bed", force=True, keep_original=False)
+        if not hdr.get("SQ"):
+            raise KeptBedError("input has no @SQ lines: it is not aligned (strip the aligned BAM, not the reads)")
+        if hdr.get("HD", {}).get("SO") != "coordinate":
+            raise KeptBedError("input is not coordinate-sorted")
+        st = strip_settings(hdr)
+        if not b.has_index():
+            raise KeptBedError("input has no index (samtools index it)")
+        unplaced = b.nocoordinate if contigs is None else 0
+    if contigs is not None:
+        missing = set(contigs) - {sq["SN"] for sq in hdr["SQ"]}
+        if missing:
+            raise KeptBedError(f"contigs not in the input header: {sorted(missing)}")
+    prov = S.provenance(inp, dict(out=os.path.abspath(out_bed_gz), threads=threads, chunk_bp=chunk_bp,
+                                  contigs=contigs))
+    counts = _new_counts()
+    counts["records"] += unplaced
+    counts["records_unmapped"] += unplaced
+    tmp = out_bed_gz + ".parts"
+    os.makedirs(tmp)
+    jobs = [(inp, st, c, lo, hi, os.path.join(tmp, f"{i:06d}.bed.gz"))
+            for i, (c, lo, hi) in enumerate(chunks(hdr, chunk_bp, contigs))]
+    head = os.path.join(tmp, "header.bed.gz")
+    _bgzf_write(head, header_lines(inp, hdr, st, prov, argv))
+    pool = Pool(threads) if threads > 1 else None
+    try:
+        with open(out_bed_gz, "wb") as out:
+            _append_bgzf(out, head)
+            results = pool.imap(_chunk_work, jobs) if pool else map(_chunk_work, jobs)   # in chunk order
+            for path, c in results:
+                _add_counts(counts, c)
+                _append_bgzf(out, path)
+            out.write(_BGZF_EOF)
+    finally:
+        if pool:
+            pool.close(); pool.join()
+    os.rmdir(tmp)
+    pysam.tabix_index(out_bed_gz, preset="bed", force=True)
     res = dict(input=os.path.abspath(inp), output=os.path.abspath(out_bed_gz), strip_settings=st["raw"],
                counts=counts, provenance=prov)
     with open(summary, "w") as fh:
