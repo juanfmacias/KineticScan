@@ -18,7 +18,7 @@ import pytest
 HERE = os.path.dirname(__file__)
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(ROOT, "src")); sys.path.insert(0, HERE)
-from kineticscan import keptbed as KB, stripregen as SR, sitectx as S  # noqa: E402
+from kineticscan import keptbed as KB, stripregen as SR, sitectx as S, nulllaw as NLmod  # noqa: E402
 from test_stripregen import setup  # noqa: E402,F401  (module fixture: model, law, synthetic BAM, stripped BAM)
 
 COMP = str.maketrans("ACGT", "TGCA")
@@ -33,7 +33,7 @@ def _rows(path):
             f = line.rstrip("\n").split("\t")
             out.append(dict(chrom=f[0], start=int(f[1]), end=int(f[2]), read=f[3], strand=f[5], kin=f[6],
                             idx=int(f[7]), why=f[8], ipd=list(map(int, f[9].split(","))),
-                            pw=list(map(int, f[10].split(",")))))
+                            pw=list(map(int, f[10].split(","))), flags=f[11] if len(f) > 11 else None))
     return out
 
 
@@ -60,6 +60,14 @@ def _indexed(path):
 def bed(setup, tmp_path_factory):  # noqa: F811
     out = str(tmp_path_factory.mktemp("keptbed") / "kept.bed.gz")
     res = KB.convert(_indexed(setup["stripped"]), out, argv=["test"], chunk_bp=10**9)    # one piece, one process
+    return dict(out=out, res=res, rows=_rows(out))
+
+
+@pytest.fixture(scope="module")
+def bed1(setup, tmp_path_factory):  # noqa: F811
+    """BED format 1 (--no-flags)."""
+    out = str(tmp_path_factory.mktemp("keptbed1") / "kept1.bed.gz")
+    res = KB.convert(_indexed(setup["stripped"]), out, argv=["test"], chunk_bp=10**9, flags=False)
     return dict(out=out, res=res, rows=_rows(out))
 
 
@@ -117,11 +125,22 @@ def test_every_kept_value_is_written_once(setup, bed):  # noqa: F811
     assert c["records_supplementary_or_secondary"] == 1
 
 
-def test_rows_are_consistent(bed):
+def test_rows_are_consistent(bed, bed1):
+    for r in bed1["rows"]:
+        n = r["end"] - r["start"]
+        assert n == len(r["why"]) == len(r["ipd"]) == len(r["pw"]) > 0
+        assert set(r["why"]) <= set(KB.LABELS) and r["flags"] is None
     for r in bed["rows"]:
         n = r["end"] - r["start"]
         assert n == len(r["why"]) == len(r["ipd"]) == len(r["pw"]) > 0
-        assert set(r["why"]) <= set(KB.LABELS)
+        assert set(r["why"]) <= set(KB.LABELS2)
+        fpos = [j for j, x in enumerate(r["why"]) if x == "F"]
+        if not fpos:
+            assert r["flags"] == "."
+            continue
+        ent = [e.split(":") for e in r["flags"].split(",")]
+        assert [int(e[0]) for e in ent] == fpos
+        assert all(e[1] in KB.FLAG_TESTS and float(e[2]) < 1e-3 * 1.01 for e in ent)
 
 
 def test_strand_and_position(setup, bed):  # noqa: F811
@@ -143,10 +162,11 @@ def test_strand_and_position(setup, bed):  # noqa: F811
     assert {(r["strand"], r["kin"]) for r in bed["rows"]} == {("+", "f"), ("-", "f"), ("+", "r"), ("-", "r")}
 
 
-def test_labels_are_the_keep_rule(setup, bed):  # noqa: F811
-    """F = kept only because of a flag (keep_mask on the original kinetics); C, U, M, X recomputed from sequence."""
+def test_labels_are_the_keep_rule(setup, bed1):  # noqa: F811
+    """Format 1. F = kept only because of a flag (keep_mask on the original kinetics); C, U, M, X recomputed from
+    sequence."""
     st = KB.strip_settings(pysam.AlignmentFile(setup["stripped"]).header.to_dict())
-    d = _by_index(bed["rows"])
+    d = _by_index(bed1["rows"])
     model, law = setup["model"], setup["law"]
     seen = {x: 0 for x in KB.LABELS}
     for rec in _primaries(setup["bam"]):
@@ -175,8 +195,102 @@ def test_labels_are_the_keep_rule(setup, bed):  # noqa: F811
     assert seen["F"] > 0 and seen["C"] > 0 and seen["U"] > 0 and seen["M"] > 0
 
 
+def _flag_entries(rows):
+    """{(read, kin, strand index): (test, p, z)} from the flags column."""
+    out = {}
+    for r in rows:
+        if r["flags"] == ".":
+            continue
+        n = r["end"] - r["start"]
+        for e in r["flags"].split(","):
+            j, t, p, z = e.split(":")
+            j = int(j)
+            i = r["idx"] + j if r["strand"] == "+" else r["idx"] + n - 1 - j
+            out[(r["read"], r["kin"], i)] = (t, float(p), float(z))
+    return out
+
+
+def test_format2_flags_are_the_strips_flags(setup, bed):  # noqa: F811
+    """Format 2 against the ORIGINAL kinetics: F = the positions keep_mask flags (min_p < tau), with their test and
+    p; P = the rest of what keep_mask keeps through a flag; M = margin, not flagged; C, U, X as in format 1."""
+    st = KB.strip_settings(pysam.AlignmentFile(setup["stripped"]).header.to_dict())
+    d = _by_index(bed["rows"])
+    fe = _flag_entries(bed["rows"])
+    model, law = setup["model"], setup["law"]
+    seen = {x: 0 for x in KB.LABELS2}
+    nflag = 0
+    for rec in _primaries(setup["bam"]):
+        for name, ipd, pw, n, codes in SR._strands(rec):
+            if ipd is None:
+                continue
+            got = d.get((rec.query_name, name), {})
+            lab = {i: v[1] for i, v in got.items()}
+            if n < st["min_passes"]:
+                assert set(lab.values()) <= {"L"}
+                continue
+            so = SR.strand_obs(model, codes, ipd, pw, n)
+            keep, nf = SR.keep_mask(model, law, so, st["tau"], st["pad"], st["gap"])
+            flag = np.zeros(codes.size, bool)
+            t = np.flatnonzero(so["tested"])
+            P = np.ones((4, codes.size))
+            if t.size:
+                nb = np.full(t.size, model.pass_bin(int(n)))
+                z, zp, ctx = so["z"][t], so["z_pw"][t], so["ctx"][t]
+                P[:, t] = np.vstack([NLmod.ipd_slow_p(model, law, ctx, z, n), NLmod.p_value(law, "ipd", "fast", z, nb),
+                                     NLmod.p_value(law, "pw", "slow", zp, nb), NLmod.p_value(law, "pw", "fast", zp, nb)])
+                flag[t] = P[:, t].min(axis=0) < st["tau"]
+            assert flag.sum() == nf
+            margin = SR.dilate(so["cg"], st["cg_extra"]) & so["modelled"]
+            exp = np.full(codes.size, "", object)
+            exp[keep & so["tested"]] = "P"
+            exp[margin & ~so["cg"] & ~so["censored"]] = "M"
+            exp[flag] = "F"
+            exp[so["modelled"] & so["censored"] & ~so["cg"]] = "X"
+            exp[so["modelled"] & so["cg"]] = "C"
+            exp[~so["modelled"]] = "U"
+            kept = np.flatnonzero(exp != "")
+            assert sorted(lab) == kept.tolist(), rec.query_name
+            assert [lab[i] for i in kept] == exp[kept].tolist()
+            for i in np.flatnonzero(flag):
+                if (rec.query_name, name, int(i)) not in fe:          # flagged base with no reference position
+                    continue
+                tt, p, _ = fe[(rec.query_name, name, int(i))]
+                j = int(np.argmin(P[:, i]))
+                assert tt == KB.FLAG_TESTS[j] and p == pytest.approx(P[j, i], rel=5e-3)
+                nflag += 1
+            for v in lab.values():
+                seen[v] += 1
+    assert nflag > 0 and all(seen[x] > 0 for x in "FPCUM")
+    c = bed["res"]["counts"]
+    assert c["strands_nflag_mismatch"] == 0 and c["strands_keep_mismatch"] == 0
+    assert c["flags"] > 0 and c["strands_tested"] > 0
+
+
+def test_format1_is_format2_with_f_and_p_merged(bed, bed1):
+    """Format 1's F is format 2's F or P, except a flagged margin base (format 1 M); everything else is equal."""
+    r1 = {(r["read"], r["kin"], r["start"]): r for r in bed1["rows"]}
+    assert len(r1) == len(bed["rows"])
+    for r in bed["rows"]:
+        a = r1[(r["read"], r["kin"], r["start"])]
+        assert (a["end"], a["ipd"], a["pw"], a["idx"], a["strand"]) == (r["end"], r["ipd"], r["pw"], r["idx"],
+                                                                         r["strand"])
+        for x1, x2 in zip(a["why"], r["why"]):
+            assert x1 == x2 or (x1 == "F" and x2 in "FP") or (x1 == "M" and x2 == "F")
+
+
+def test_refuses_a_changed_model(setup, tmp_path):  # noqa: F811
+    """A null law that is not the one the strip recorded (sha256) is refused."""
+    law = str(tmp_path / "law.json")
+    sp =SR.strip_params_from_header(pysam.AlignmentFile(setup["stripped"]).header.to_dict())
+    j = json.load(open(sp["nulllaw"]))
+    j["changed"] = 1
+    json.dump(j, open(law, "w"))
+    with pytest.raises(KB.KeptBedError, match="cannot recompute flags"):
+        KB.convert(_indexed(setup["stripped"]), str(tmp_path / "c.bed.gz"), argv=["test"], nulllaw=law)
+
+
 def test_low_pass_strand_is_all_L():
-    st = dict(A=3, min_passes=3, cg_extra=2)
+    st = dict(A=3, min_passes=3, cg_extra=2, format=1)
     codes = np.array([0, 1, 2, 3] * 10, np.uint8)
     assert (KB.labels(codes, np.zeros(40, bool), 2, st) == 0).all()
     lab = KB.labels(codes, np.zeros(40, bool), 5, st)
@@ -242,6 +356,8 @@ def test_sorted_indexed_and_provenance(setup, bed):  # noqa: F811
         head = "\n".join(t.header)
     assert "BINDINGKIT=102-739-100" in head and "#kineticscan-strip\t" in head and "fingerprint=" in head
     assert "#slurm_job_id" in head and "#labels" in head
+    assert "bed_format=2" in head and "#flag_model\t" in head and "checksums=verified" in head
+    assert "P=padding" in head and head.rstrip().endswith("\tflags")
     s = json.load(open(bed["out"] + ".summary.json"))
     assert s["counts"]["rows"] == len(bed["rows"]) and s["provenance"]["kineticscan_commit"]
 

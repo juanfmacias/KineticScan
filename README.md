@@ -228,7 +228,7 @@ its reference position, as a bgzip-compressed, tabix-indexed BED:
 ```
 
 - **Rows:** one per run of kept bases that are consecutive both in the read and on the reference. The columns are
-  `chrom start end read 0 strand kin idx why ipd pw`.
+  `chrom start end read 0 strand kin idx why ipd pw flags`.
   - `kin` names the kinetics array: `f` for fi/fp, `r` for ri/rp.
   - `strand` is the reference strand of the bases those values belong to.
   - `ipd` and `pw` are frames, listed in reference order.
@@ -237,14 +237,26 @@ its reference position, as a bgzip-compressed, tabix-indexed BED:
   - `U` unmodelled;
   - `C` CpG window;
   - `X` capped value;
+  - `F` flagged: the kinetics at this base were abnormal;
   - `M` CpG margin;
-  - `F` flagged, or padding around a flag.
+  - `P` padding around a flag.
+- **`flags`:** `.` when the row has no flagged base. Otherwise one `offset:test:p:z` entry per `F` base:
+  - `offset` is the base's 0-based position in the row;
+  - `test` is the test with the smallest p: `IS` IPD slow, `IF` IPD fast, `PS` PW slow, `PF` PW fast;
+  - `p` is that test's p-value, and `z` the z-score of that measure.
+
+  For example, `10:IS:2.21e-05:5.45` is an IPD 5.45 SD slower than the model expects for its context.
+- **How the flags are found:** the strip's own model and null law are re-run on the kept values, using the per-strand
+  speed offsets the strip stored. The original BAM is not needed. The files are found from the strip's header
+  (or `--release DIR`) and must match the checksums it recorded. The summary counts any strand whose recomputed
+  flags do not reproduce the strip's flag count or kept set. Both counts should be 0.
+- **`--no-flags`:** writes the older 11-column format, where `F` means flagged or padding. It needs no model.
 - **Bases with no reference position:** kept bases in insertions and soft clips are counted in
   `KEPT.bed.gz.summary.json` but not written.
 - **Parallel runs:** the reference is converted in pieces by `--threads` processes. The rows are the same for any
   thread count.
-- **Size:** for one Revio cell, 65 GB aligned, the BED is 18.6 GB (0.29× the original BAM). It took 1 h 49 min
-  on 16 CPUs.
+- **Size:** for one Revio cell, 65 GB aligned, the 11-column BED is 18.6 GB (0.29× the original BAM). It took
+  1 h 49 min on 16 CPUs.
 - **Querying a region:** the BED is tabix-indexed, so `tabix` returns every row overlapping an interval:
 
   ```bash
