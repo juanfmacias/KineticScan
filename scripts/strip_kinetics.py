@@ -34,7 +34,7 @@ from kineticscan import shard as SH, release as REL  # noqa: E402
 CHUNK = 128                                         # records per state-decoding chunk
 
 
-def state_inputs(recs, drops, model, sm, min_passes):
+def state_inputs(recs, drops, model, sm, min_passes, zero_untested=True):
     """Per record (or None): {"sm", "f"/"r": dict(so, sa, path, post)} for the strands strip_record will test."""
     jobs, out = [], [None] * len(recs)
     for i, (rec, drop) in enumerate(zip(recs, drops)):
@@ -44,7 +44,7 @@ def state_inputs(recs, drops, model, sm, min_passes):
         for name, ipd, pw, n, codes in SR._strands(rec):
             if ipd is None or n < min_passes:
                 continue
-            so = SR.strand_obs(model, codes, ipd, pw, n)
+            so = SR.strand_obs(model, codes, ipd, pw, n, zero_untested)
             sa = SM.strand_arrays(model, so, codes)
             d[name] = dict(so=so, sa=sa)
             jobs.append((i, name, sa, SR._rng(sm.fingerprint(), rec.query_name, name, 0)))
@@ -80,6 +80,9 @@ def main():
     ap.add_argument("--cg-extra", type=int, default=2,
                     help="also keep this many positions per side past the CG mask (default 2: +-12). "
                          "0 gives the older +-10 strip")
+    ap.add_argument("--test-zero-fill", action="store_true",
+                    help="test positions whose IPD and PW are both 0 frames, as v1.0.0 did. By default they are "
+                         "not a measurement: never tested, always kept (DECISIONS #17)")
     ap.add_argument("--threads", type=int, default=1,
                     help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--state-model", default=None, help="all-context state model prefix (fit_statemodel.py)")
@@ -139,6 +142,7 @@ def main():
                         f"min_passes={a.min_passes}",
                         f"mask=cg_within_+-{model.A}" if (sm is None or a.protect_cg) else "mask=none",
                         "capped=kept",
+                        "zero=" + ("tested" if a.test_zero_fill else "untested"),   # absent in older strips: tested
                         f"cg_extra={a.cg_extra if (sm is None or a.protect_cg) else 0}",   # absent in older strips: 0
                         "moments=" + ("frames" if a.frame_moments else "z" if a.moments else "none")]
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
@@ -151,18 +155,19 @@ def main():
         """Model, decide and strip records [vo, vo + nmax) (all records when vo is None) into out_path."""
         tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
                    bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
-                   why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, kept_by_flag=0, kept_by_cg_extra=0)
+                   why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, why_zero=0, kept_by_flag=0,
+                   kept_by_cg_extra=0)
         # a supplementary's kinetics are dropped only if its primary is in this input with identical arrays
         lookup = pysam.AlignmentFile(a.inp, "rb") if indexed else None
         if sm is not None:
             tot["state_positions"] = 0
 
         def flush(recs, drops):
-            states = state_inputs(recs, drops, model, sm, a.min_passes) if sm is not None else [None] * len(recs)
+            states = state_inputs(recs, drops, model, sm, a.min_passes, not a.test_zero_fill) if sm is not None else [None] * len(recs)
             for rec, drop, stt in zip(recs, drops, states):
                 st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop,
                                      moments=a.moments, frame_moments=a.frame_moments, cg_extra=a.cg_extra,
-                                     state=stt, protect_cg=a.protect_cg)
+                                     state=stt, protect_cg=a.protect_cg, zero_untested=not a.test_zero_fill)
                 for k in st:
                     tot[k] = tot.get(k, 0) + st[k]
                 o.write(rec)
@@ -210,7 +215,7 @@ def main():
     tot["always_kept_fraction"] = tot["always_kept"] / max(tot["bases"], 1)      # CG mask, unmodelled, capped
     tot["flag_rate_of_tested"] = tot["flagged"] / max(tot["tested"], 1)       # nominal about 4 * tau
     tot["kept_breakdown_fraction_of_bases"] = {k: tot[k] / max(tot["bases"], 1) for k in
-                                               ("why_low_pass", "why_unmodelled", "why_cg", "why_capped", "kept_by_flag",
+                                               ("why_low_pass", "why_unmodelled", "why_cg", "why_capped", "why_zero", "kept_by_flag",
                                                 "kept_by_cg_extra")}
     tot["bytes_in"] = os.path.getsize(a.inp); tot["bytes_out"] = os.path.getsize(a.out)
     tot["size_ratio"] = tot["bytes_out"] / max(tot["bytes_in"], 1)

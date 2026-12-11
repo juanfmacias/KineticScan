@@ -13,13 +13,14 @@ Why each base was kept (first that applies; the strip's keep rule read backwards
   U  unmodelled (within A of a read end, or an N in the +-A window)
   C  the +-A read-oriented context contains a CG
   X  the IPD or PW value is capped
+  Z  zero-filled: IPD and PW both 0 frames, no measurement (only strips with zero=untested; DECISIONS #17)
   M  within cg_extra of a C base
   F  none of the above: a flagged base, its padding, or a closed gap
 
 That is BED format 1 (--no-flags). Format 2, the default, recomputes the strip's flags from the stored values,
 the read context, the pass count and the strand offsets in Xm, with the strip's own model and null law (found
 as regeneration finds them, checked against the strip's sha256 sums). It splits F in two and adds a 12th column:
-  L U C X  as above
+  L U C X Z  as above
   F  a flagged base: one of the four one-sided p-values (IPD slow/fast, PW slow/fast) < tau (before M)
   M  within cg_extra of a C base, not flagged
   P  padding around a flag, or a closed gap
@@ -43,8 +44,8 @@ import pysam
 
 from . import sitectx as S, sitemodel as M, stripregen as SR, nulllaw as NL, release as REL
 
-LABELS = "LUCXMF"                     # format 1
-LABELS2 = "LUCXFMP"                   # format 2
+LABELS = "LUCXMFZ"                    # format 1
+LABELS2 = "LUCXFMPZ"                  # format 2
 FLAG_TESTS = ("IS", "IF", "PS", "PF")
 COLUMNS = ("chrom", "start", "end", "read", "score", "strand", "kin", "idx", "why", "ipd", "pw")
 COLUMNS2 = COLUMNS + ("flags",)
@@ -71,6 +72,7 @@ def strip_settings(hdr: Dict) -> Dict:
     if not mask.startswith("cg_within_+-"):
         raise KeptBedError(f"unsupported mask '{mask}' (expected cg_within_+-A)")
     return dict(A=int(mask.rsplit("-", 1)[1]), min_passes=int(p["min_passes"]), cg_extra=int(p.get("cg_extra", 0)),
+                zero_untested=p.get("zero", "tested") == "untested",       # absent before DECISIONS #17
                 pad=int(p["pad"]), gap=int(p["gap"]), tau=float(p["tau"]), raw=p, format=1, labels=LABELS)
 
 
@@ -100,6 +102,8 @@ def strand_flags(model, law, codes: np.ndarray, k: np.ndarray, ipd: np.ndarray, 
     cg[ok] = M.cg_mask(ctx[ok])
     cens = np.zeros(L, bool)                     # capped values are always kept, so a stripped one is uncapped
     cens[k] = SR._capped(ipd) | SR._capped(pw)
+    if st.get("zero_untested"):                  # so are zero-filled ones under DECISIONS #17
+        cens[k] |= SR.zero_filled(ipd, pw)
     tested = ok & ~cg & ~cens
     tk = tested[k]
     P = np.ones((4, k.size)); Z = np.zeros((2, k.size))
@@ -139,9 +143,10 @@ def ref_positions(rec) -> np.ndarray:
 
 
 def labels(codes: np.ndarray, capped: np.ndarray, n: int, st: Dict,
-           flagmask: Optional[np.ndarray] = None) -> np.ndarray:
+           flagmask: Optional[np.ndarray] = None, zero: Optional[np.ndarray] = None) -> np.ndarray:
     """One label index (into st['labels']) per strand position. capped: bool per position (only read at kept
-    ones). flagmask (format 2): the flagged positions."""
+    ones). flagmask (format 2): the flagged positions. zero: zero-filled positions (read at kept ones; only
+    for strips with zero=untested)."""
     L = codes.size
     if n < st["min_passes"]:
         return np.zeros(L, np.int8)                                         # L
@@ -158,6 +163,8 @@ def labels(codes: np.ndarray, capped: np.ndarray, n: int, st: Dict,
         lab = np.full(L, 5, np.int8)                                        # F
         lab[margin] = 4                                                     # M
     lab[ok & capped] = 3                                                    # X
+    if zero is not None:
+        lab[ok & zero] = len(st["labels"]) - 1                              # Z
     lab[ok & cg] = 2                                                        # C
     lab[~ok] = 1                                                            # U
     return lab
@@ -196,6 +203,10 @@ def record_rows(rec, st: Dict, counts: Dict, lo: int = 0, hi: Optional[int] = No
         c = codes if name == "f" else SR._rc_codes(codes)
         cap = np.zeros(L, bool)
         cap[k] = SR._capped(ipd) | SR._capped(pw)
+        zf = None
+        if st.get("zero_untested"):
+            zf = np.zeros(L, bool)
+            zf[k] = SR.zero_filled(ipd, pw)
         n = int(rec.get_tag(nt)) if rec.has_tag(nt) else 0
         fm = None
         P = np.ones((4, k.size)); Z = np.zeros((2, k.size))
@@ -207,7 +218,7 @@ def record_rows(rec, st: Dict, counts: Dict, lo: int = 0, hi: Optional[int] = No
                 counts["flags"] += int(flag.sum())
                 counts["strands_nflag_mismatch"] += int(flag.sum()) != int(round(xm[si, 4]))
                 counts["strands_keep_mismatch"] += not np.array_equal(keep2, keep)
-        lab = labels(c, cap, n, st, fm)[k]
+        lab = labels(c, cap, n, st, fm, zf)[k]
         fi = SR._to_frames(ipd).astype(np.int64); fp = SR._to_frames(pw).astype(np.int64)
         native = k if name == "f" else L - 1 - k
         q = native if not rec.is_reverse else L - 1 - native
@@ -274,13 +285,15 @@ def header_lines(inp: str, hdr: Dict, st: Dict, prov: Dict, argv: List[str]) -> 
         out.append("#flag_model\tmodel=%s\tnulllaw=%s\tchecksums=%s" % (st["model_prefix"], st["law_path"],
                                                                          st["checksums"]))
         out.append("#labels\tL=low-pass strand\tU=unmodelled\tC=CpG window (+-%d)\tX=capped\tF=flagged (p < %g)"
-                   "\tM=CpG margin (+%d)\tP=padding around a flag or closed gap" % (st["A"], st["tau"], st["cg_extra"]))
+                   "\tM=CpG margin (+%d)\tP=padding around a flag or closed gap" % (st["A"], st["tau"], st["cg_extra"])
+                   + ("\tZ=zero-filled (IPD = PW = 0, untested)" if st.get("zero_untested") else ""))
         out.append("#flags\toffset:test:p:z per F base\toffset=0-based in the row\ttest=IS IPD slow, IF IPD fast, "
                    "PS PW slow, PF PW fast (smallest p)\tz=of that measure")
         out.append("#" + "\t".join(COLUMNS2))
     else:
         out.append("#labels\tL=low-pass strand\tU=unmodelled\tC=CpG window (+-%d)\tX=capped\tM=CpG margin (+%d)"
-                   "\tF=flagged, padding or closed gap" % (st["A"], st["cg_extra"]))
+                   "\tF=flagged, padding or closed gap" % (st["A"], st["cg_extra"])
+                   + ("\tZ=zero-filled (IPD = PW = 0, untested)" if st.get("zero_untested") else ""))
         out.append("#" + "\t".join(COLUMNS))
     return out
 

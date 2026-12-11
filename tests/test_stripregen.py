@@ -1193,3 +1193,31 @@ def test_audit_strands_counts_what_the_strip_would_drop(setup, tmp_path):
     assert j["records"] == 5 and j["records_with_kinetics"] == 4
     assert j["strands"] == {"ok": 5, "only_ipd": 1, "ipd_length": 1, "both_absent": 2, "both_empty": 1}
     assert j["strands_dropped_silently"] == 2 and len(j["examples"]) == 2
+
+
+def test_zero_filled_values_are_untested_and_kept(setup):
+    """DECISIONS #17: IPD = PW = 0 is no measurement. By default such positions are handled exactly like capped
+    ones (out of the strand offsets, untested, kept) and counted in why_zero; zero_untested=False tests them."""
+    model, law = setup["model"], setup["law"]
+    base = [x for x in _recs(setup["bam"]) if not x.is_supplementary][11]
+    zpos = np.r_[0:300, 2000]
+
+    def variant(v):
+        r = pysam.AlignedSegment.from_dict(base.to_dict(), base.header)
+        for t in ("fi", "fp"):
+            a = np.asarray(r.get_tag(t)).copy(); a[zpos] = v
+            r.set_tag(t, array.array("B", a.tolist()))
+        return r
+
+    rz, rc, ro = variant(0), variant(255), variant(0)
+    sz, sc = SR.strip_record(rz, model, law), SR.strip_record(rc, model, law)
+    so = SR.strip_record(ro, model, law, zero_untested=False)
+    L = base.query_length
+    kz, kc = (SR.decode_intervals(np.asarray(r.get_tag("Xf")), L) for r in (rz, rc))
+    assert kz[zpos].all() and np.array_equal(kz, kc)
+    assert np.allclose(SR.xm_array(rz)[:, :5], SR.xm_array(rc)[:, :5])     # same offsets, same flag count
+    assert sz["tested"] == sc["tested"] and sz["flagged"] == sc["flagged"]
+    assert sz["why_zero"] > 0 and sz["why_zero"] + sz["why_capped"] == sc["why_capped"]
+    assert so["why_zero"] == 0 and so["tested"] > sz["tested"]
+    kept_vals = np.asarray(rz.get_tag("Xi"))
+    assert (kept_vals[np.flatnonzero(kz).searchsorted(zpos)] == 0).all()   # stored verbatim

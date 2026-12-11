@@ -5,6 +5,7 @@ row's strand are the read's own bases at those indices); the labels are the stri
 exactly what keep_mask keeps only because of a flag, recomputed on the original BAM); rows split at insertions and
 deletions, and clipped or inserted bases are counted, not written; the output is sorted, tabix-indexed and carries
 its provenance; inputs that are not stripped or not aligned are refused."""
+import array
 import gzip
 import json
 import os
@@ -19,7 +20,7 @@ HERE = os.path.dirname(__file__)
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(ROOT, "src")); sys.path.insert(0, HERE)
 from kineticscan import keptbed as KB, stripregen as SR, sitectx as S, nulllaw as NLmod  # noqa: E402
-from test_stripregen import setup  # noqa: E402,F401  (module fixture: model, law, synthetic BAM, stripped BAM)
+from test_stripregen import _run, setup  # noqa: E402,F401  (module fixture: model, law, synthetic BAM, stripped BAM)
 
 COMP = str.maketrans("ACGT", "TGCA")
 
@@ -178,13 +179,15 @@ def test_labels_are_the_keep_rule(setup, bed1):  # noqa: F811
             if n < st["min_passes"]:
                 assert set(lab.values()) <= {"L"}
                 continue
-            so = SR.strand_obs(model, codes, ipd, pw, n)
+            so = SR.strand_obs(model, codes, ipd, pw, n, st["zero_untested"])
             keep, _ = SR.keep_mask(model, law, so, st["tau"], st["pad"], st["gap"])
             margin = SR.dilate(so["cg"], st["cg_extra"]) & so["modelled"]
             exp = np.full(codes.size, "", object)
             exp[keep & so["tested"] & ~margin] = "F"
             exp[margin & ~so["cg"] & ~so["censored"]] = "M"
-            exp[so["modelled"] & so["censored"] & ~so["cg"]] = "X"
+            exp[so["modelled"] & so["censored"] & ~so["zero"] & ~so["cg"]] = "X"
+            if st["zero_untested"]:
+                exp[so["modelled"] & so["zero"] & ~so["cg"]] = "Z"
             exp[so["modelled"] & so["cg"]] = "C"
             exp[~so["modelled"]] = "U"
             kept = np.flatnonzero(exp != "")
@@ -228,7 +231,7 @@ def test_format2_flags_are_the_strips_flags(setup, bed):  # noqa: F811
             if n < st["min_passes"]:
                 assert set(lab.values()) <= {"L"}
                 continue
-            so = SR.strand_obs(model, codes, ipd, pw, n)
+            so = SR.strand_obs(model, codes, ipd, pw, n, st["zero_untested"])
             keep, nf = SR.keep_mask(model, law, so, st["tau"], st["pad"], st["gap"])
             flag = np.zeros(codes.size, bool)
             t = np.flatnonzero(so["tested"])
@@ -245,7 +248,9 @@ def test_format2_flags_are_the_strips_flags(setup, bed):  # noqa: F811
             exp[keep & so["tested"]] = "P"
             exp[margin & ~so["cg"] & ~so["censored"]] = "M"
             exp[flag] = "F"
-            exp[so["modelled"] & so["censored"] & ~so["cg"]] = "X"
+            exp[so["modelled"] & so["censored"] & ~so["zero"] & ~so["cg"]] = "X"
+            if st["zero_untested"]:
+                exp[so["modelled"] & so["zero"] & ~so["cg"]] = "Z"
             exp[so["modelled"] & so["cg"]] = "C"
             exp[~so["modelled"]] = "U"
             kept = np.flatnonzero(exp != "")
@@ -386,3 +391,52 @@ def test_script_runs(setup, tmp_path):  # noqa: F811
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
     assert "rows" in r.stdout and os.path.exists(out + ".tbi")
+
+
+def _with_zero_runs(src, dst, nrec=25, head=150, tail=80):
+    """src with zero-filled kinetics (IPD = PW = 0) on its first nrec primaries without an SA tag: the first
+    `head` forward values and the last `tail` reverse values. Returns the modified read names."""
+    names = []
+    with pysam.AlignmentFile(src) as b, pysam.AlignmentFile(dst, "wb", header=b.header) as o:
+        for r in b.fetch(until_eof=True):
+            if len(names) < nrec and not (r.is_supplementary or r.is_secondary or r.has_tag("SA")):
+                for tags, sl in ((("fi", "fp"), slice(0, head)), (("ri", "rp"), slice(-tail, None))):
+                    for t in tags:
+                        a = np.asarray(r.get_tag(t)).copy(); a[sl] = 0
+                        r.set_tag(t, array.array("B", a.tolist()))
+                names.append(r.query_name)
+            o.write(r)
+    pysam.index(dst)
+    return names
+
+
+def test_zero_filled_bases_are_z_and_the_rule_is_reproduced(setup, tmp_path):  # noqa: F811
+    """DECISIONS #17. A default strip records zero=untested and the BED labels its zero-filled bases Z; a
+    --test-zero-fill strip records zero=tested and has no Z. Both convert with no flag or kept-set mismatch."""
+    src = str(tmp_path / "zero.bam")
+    names = set(_with_zero_runs(setup["bam"], src))
+    model = str(setup["tmp"] / "model")
+    for mode, extra in (("untested", []), ("tested", ["--test-zero-fill"])):
+        st = str(tmp_path / f"st_{mode}.bam")
+        _run("strip_kinetics.py", "--in", src, "--out", st, "--model", model, "--allow-model-mismatch",
+             "--no-moments", *extra)
+        hdr = pysam.AlignmentFile(st).header.to_dict()
+        assert SR.strip_params_from_header(hdr)["zero"] == mode
+        stats = json.load(open(st + ".strip.json"))["stats"]
+        assert (stats["why_zero"] > 0) == (mode == "untested")
+        for flags in (True, False):
+            out = str(tmp_path / f"{mode}_{flags}.bed.gz")
+            res = KB.convert(_indexed(st), out, argv=["test"], chunk_bp=10**9, flags=flags)
+            c = res["counts"]
+            if flags:
+                assert c["strands_nflag_mismatch"] == 0 and c["strands_keep_mismatch"] == 0
+            nz = 0
+            for r in _rows(out):
+                for w, i, p in zip(r["why"], r["ipd"], r["pw"]):
+                    if w == "Z":
+                        assert i == 0 and p == 0
+                        nz += 1
+                    elif i == 0 and p == 0 and mode == "untested" and r["read"] in names:
+                        assert w in "UCL"            # a zero base is Z unless an earlier reason applies
+            assert (nz > 0) == (mode == "untested")
+            assert c["bases_written"]["Z"] == nz

@@ -49,7 +49,9 @@ Kept:
   with `--cg-extra 21`, which Jasmine 5hmC needs; see [What compression loses](#what-compression-loses));
 - every base whose kinetics the model flags as unexpected (p < 10⁻³ for slow or fast IPD or PW), plus 10 bases
   either side;
-- bases the model cannot assess (near read ends, non-ACGT context) and codec-capped values.
+- bases the model cannot assess (near read ends, non-ACGT context) and codec-capped values;
+- zero-filled bases (IPD = PW = 0), which ccs writes where a strand has no measurement. They are kept verbatim,
+  never tested, and left out of the strand speed offsets (`--test-zero-fill` restores the old behaviour).
 
 Everything else is stripped. On human HiFi reads about 25% of positions are kept.
 
@@ -239,7 +241,8 @@ its reference position, as a bgzip-compressed, tabix-indexed BED:
   - `X` capped value;
   - `F` flagged: the kinetics at this base were abnormal;
   - `M` CpG margin;
-  - `P` padding around a flag.
+  - `P` padding around a flag;
+  - `Z` zero-filled: IPD = PW = 0, no measurement (strips made with the zero rule only).
 - **`flags`:** `.` when the row has no flagged base. Otherwise one `offset:test:p:z` entry per `F` base:
   - `offset` is the base's 0-based position in the row;
   - `test` is the test with the smallest p: `IS` IPD slow, `IF` IPD fast, `PS` PW slow, `PF` PW fast;

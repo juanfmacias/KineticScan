@@ -13,6 +13,8 @@ removed, and can be regenerated later as draws from the model. Design choices:
     default is 2, i.e. ±12. Jasmine reads kinetics 10 bases from a CpG but not 12; at ±12, 5mC calls on
     regenerated reads differ from the original no more often than two regeneration seeds differ from each other.
   - Capped values (code 255, IPD or PW) are always kept.
+  - Zero-filled positions (IPD and PW both 0 frames: no measurement, DECISIONS #17) are treated like capped ones:
+    left out of the strand offsets, never tested, always kept. strip_record(zero_untested=False) restores v1.0.0.
 
 Per-strand layout, orientation-free. For a record, N = native read sequence (SEQ, reverse-complemented if the
 record is reverse-aligned). The forward strand is fi/fp, base i, context N[i-A..i+A]. The reverse strand is ri/rp,
@@ -92,15 +94,25 @@ def _capped(a: np.ndarray) -> np.ndarray:
     return (a == 255) if a.dtype.itemsize == 1 else (a >= codec.MAX_FRAMES)
 
 
-def strand_obs(model: M.ExpectedModel, codes: np.ndarray, ipd: np.ndarray, pw: np.ndarray, n: int):
-    """Everything the keep rule needs for one strand: ctx, modelled, censored, cg, z, z_pw, offsets."""
+def zero_filled(ipd: np.ndarray, pw: np.ndarray) -> np.ndarray:
+    """Positions with IPD and PW both 0 frames: no pulse was measured there (DECISIONS #17)."""
+    return (np.asarray(ipd) == 0) & (np.asarray(pw) == 0)
+
+
+def strand_obs(model: M.ExpectedModel, codes: np.ndarray, ipd: np.ndarray, pw: np.ndarray, n: int,
+               zero_untested: bool = True):
+    """Everything the keep rule needs for one strand: ctx, modelled, censored, zero, cg, z, z_pw, offsets.
+    censored holds every position that is not a usable observation: capped values, and (zero_untested, the
+    default) zero-filled ones, which zero marks on their own. Censored positions stay out of the offsets and
+    the tests."""
     A = model.A
     ctx, ok = windows(codes, A)
-    cens = _capped(ipd) | _capped(pw)
+    zero = zero_filled(ipd, pw) if zero_untested else np.zeros(codes.size, bool)
+    cens = _capped(ipd) | _capped(pw) | zero
     y_ipd = np.log1p(_to_frames(ipd)); y_pw = np.log1p(_to_frames(pw))
     cg = np.zeros(codes.size, bool)
     cg[ok] = M.cg_mask(ctx[ok])
-    out = dict(ctx=ctx, modelled=ok, censored=cens, cg=cg, y_ipd=y_ipd, y_pw=y_pw, n=n,
+    out = dict(ctx=ctx, modelled=ok, censored=cens, zero=zero, cg=cg, y_ipd=y_ipd, y_pw=y_pw, n=n,
                z=np.full(codes.size, np.nan), z_pw=np.full(codes.size, np.nan),
                off_ipd=0.0, off_pw=0.0, mu=None)
     m = ok
@@ -142,7 +154,7 @@ def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.
     L = so["modelled"].size
     tested = so["modelled"] & ~so["cg"] & ~so["censored"]
     so["tested"] = tested
-    keep = ~tested                                          # unmodelled, CG mask, capped: always kept (rule 1)
+    keep = ~tested                          # unmodelled, CG mask, capped, zero-filled: always kept (rule 1)
     flag = np.zeros(L, bool)
     if tested.any():
         t = np.flatnonzero(tested)
@@ -262,7 +274,7 @@ def xm_array(rec) -> np.ndarray:
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
                  min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False,
                  frame_moments: bool = False, cg_extra: int = 0, state: Optional[Dict] = None,
-                 protect_cg: bool = False) -> Dict:
+                 protect_cg: bool = False, zero_untested: bool = True) -> Dict:
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
@@ -274,6 +286,8 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     cg_extra: also keep every position within cg_extra of the CG mask (A = 10: +-10 becomes
     +-(10 + cg_extra)), then close gaps again. A union with the default keep set: testing, flags and their padding
     are unchanged, so the kept set is a superset. The extra positions are counted in kept_by_cg_extra.
+    zero_untested: zero-filled positions (IPD = PW = 0) are not tested and are kept, counted in why_zero
+    (DECISIONS #17). False reproduces v1.0.0, which tested them.
     state (the experimental statemodel): {"sm": StateModel, "f"/"r": dict(so, sa, path, post)} for strands with
     at least min_passes passes, precomputed in batches by the caller (statemodel.strip_states). The keep rule is
     then statemodel.keep_mask (each value against the states its neighbours support, no CG mask), and the stored
@@ -282,7 +296,7 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     if frame_moments and not moments:
         raise ValueError("frame_moments needs moments (Xm layout: 5 + 4 z moments + 4 frame moments)")
     st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
-              why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, kept_by_flag=0)
+              why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, why_zero=0, kept_by_flag=0)
     if not any(rec.has_tag(t) for t in KIN):
         return st
     if (rec.is_supplementary or rec.is_secondary) and drop_copy:
@@ -326,7 +340,7 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
             rec.set_tag(ktag, array.array("I", SMod.encode_path(path).tolist()))
             st["state_positions"] = st.get("state_positions", 0) + int((path > 0).sum())
         else:
-            so = strand_obs(model, codes, ipd, pw, n)
+            so = strand_obs(model, codes, ipd, pw, n, zero_untested)
             keep, nflag = keep_mask(model, law, so, tau, pad, gap)
             if cg_extra:
                 k1 = _close_gaps(keep | (dilate(so["cg"], cg_extra) & so["modelled"]), gap)
@@ -348,8 +362,11 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         if n < min_passes:
             st["why_low_pass"] += L
         else:
-            um = ~so["modelled"]; cg = so["modelled"] & so["cg"]; cap = so["modelled"] & ~so["cg"] & so["censored"]
+            zr = so.get("zero", np.zeros(L, bool))
+            um = ~so["modelled"]; cg = so["modelled"] & so["cg"]
+            cap = so["modelled"] & ~so["cg"] & so["censored"] & ~zr; zf = so["modelled"] & ~so["cg"] & zr
             st["why_unmodelled"] += int(um.sum()); st["why_cg"] += int(cg.sum()); st["why_capped"] += int(cap.sum())
+            st["why_zero"] += int(zf.sum())
             st["kept_by_flag"] += int((keep & so["tested"]).sum()) - nextra
     rec.set_tag("Xm", array.array("f", xm))
     for t in KIN:
