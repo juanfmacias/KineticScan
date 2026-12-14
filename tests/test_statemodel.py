@@ -96,7 +96,7 @@ def test_T1_identity_is_the_site_model_with_cg_mask_off(setup):
                 assert np.array_equal(s2["z_pw"], so["z_pw"], equal_nan=True)
                 ref = dict(so, cg=np.zeros_like(so["cg"]))
                 k1, f1 = SM.keep_mask(model, law, dict(so), sa, ident, np.ones((codes.size, 1)), 1e-3, 10, 0)
-                k0, f0 = SR.keep_mask(model, law, ref, 1e-3, 10, 0)
+                k0, f0 = SR.keep_mask(model, law, ref, 1e-3, 10, 0, offset="one")   # the state path keeps v1.0.0's offset
                 assert np.array_equal(k1, k0) and f1 == f0
                 n += 1
             if n >= 200:

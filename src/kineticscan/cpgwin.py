@@ -21,7 +21,8 @@ REASONS = ("unmodelled", "cg", "capped", "margin", "flagged", "pad", "gap")
 
 
 def keep_reasons(model, law, so: Dict, tau: float, pad: int, gap: int, cg_extra: int) -> Tuple[np.ndarray, np.ndarray]:
-    """(keep, reason) for one tested strand, reproducing stripregen.keep_mask + cg_extra exactly. reason[i] is an
+    """(keep, reason) for one tested strand, reproducing stripregen.keep_mask(offset="one") + cg_extra exactly: z and
+    the offsets in so are used as given (the v1.0.0 single-pass offset unless the caller refined them). reason[i] is an
     index into REASONS for kept positions (first that applies, in REASONS order) and -1 for stripped ones."""
     L = so["modelled"].size
     tested = so["modelled"] & ~so["cg"] & ~so["censored"]

@@ -15,6 +15,11 @@ removed, and can be regenerated later as draws from the model. Design choices:
   - Capped values (code 255, IPD or PW) are always kept.
   - Zero-filled positions (IPD and PW both 0 frames: no measurement, DECISIONS #17) are treated like capped ones:
     left out of the strand offsets, never tested, always kept. strip_record(zero_untested=False) restores v1.0.0.
+  - The strand speed offsets are iterated (DECISIONS #18): bases that look abnormal (p < CLEAN_TAU on any of the
+    four tests, +-CLEAN_PAD) are left out and the median retaken until it moves less than ITER_TOL. Heavy damage
+    or dense modification on a strand otherwise pulls the offset towards itself and hides. The final offsets are
+    the ones stored in Xm, so the kept BED and regeneration need no change. strip_record(offset="one") restores
+    the single-pass offset of v1.0.0.
 
 Per-strand layout, orientation-free. For a record, N = native read sequence (SEQ, reverse-complemented if the
 record is reverse-aligned). The forward strand is fi/fp, base i, context N[i-A..i+A]. The reverse strand is ri/rp,
@@ -48,7 +53,10 @@ KIN = ("fi", "ri", "fp", "rp")
 FORMAT = 1   # stripped-file layout; kineticscan major version (a format change bumps both)
 STRIP_TAGS = ("Xf", "Xr", "Xi", "Xj", "Xp", "Xq", "Xm", "Xs", "Xk", "Xl")
 _COMP = np.array([3, 2, 1, 0] + [255] * 252, np.uint8)
-DEFAULTS = dict(tau=1e-3, pad=10, gap=0, min_passes=3)
+DEFAULTS = dict(tau=1e-3, pad=10, gap=0, min_passes=3, offset="iter")
+OFFSET_RULES = ("one", "iter")
+CLEAN_TAU, CLEAN_PAD = 1e-2, 5        # iterated offset: a base this abnormal (and +-CLEAN_PAD) is left out
+ITER_TOL, ITER_MAX = 1e-3, 6          # stop when neither offset moves more than ITER_TOL (log units)
 
 
 def _rc_codes(c: np.ndarray) -> np.ndarray:
@@ -135,6 +143,44 @@ def min_p(model, law, so: Dict, t: np.ndarray) -> np.ndarray:
                               NL.p_value(law, "pw", "slow", zp, nb), NL.p_value(law, "pw", "fast", zp, nb)])
 
 
+def refine_offsets(model, law, so: Dict, tested: np.ndarray) -> int:
+    """Iterate the strand's IPD and PW speed offsets without its abnormal bases (DECISIONS #18), in place: so's
+    off_ipd, off_pw, z and z_pw are updated. Each round leaves out every tested base with p < CLEAN_TAU on any of
+    the four tests (widened by CLEAN_PAD) plus the censored ones, retakes both medians on what is left
+    (sitemodel.molecule_offset), and shifts z by the change. Stops when neither offset moves more than ITER_TOL,
+    after ITER_MAX rounds, or when fewer than MIN_MOL_OBS CG-free observations would be left (offsets then stay
+    as they are). Returns the number of rounds that changed the offsets."""
+    ok = so["modelled"]
+    if not tested.any():
+        return 0
+    m = np.flatnonzero(ok)
+    nv = np.full(m.size, so["n"], float)
+    sd = {"ipd": np.sqrt(model.expected(so["ctx"][m], nv, "ipd")[1]),
+          "pw": np.sqrt(model.expected(so["ctx"][m], nv, "pw")[1])}
+    unc = ok & ~so["censored"]
+    cgfree = np.zeros(ok.size, bool)
+    cgfree[m] = ~S.has_cg(so["ctx"][m])
+    t = np.flatnonzero(tested)
+    rounds = 0
+    for _ in range(ITER_MAX):
+        flag = np.zeros(ok.size, bool)
+        flag[t] = min_p(model, law, so, t) < CLEAN_TAU
+        use = unc & ~dilate(flag, CLEAN_PAD)
+        if (use & cgfree).sum() < M.MIN_MOL_OBS:
+            break
+        moved = 0.0
+        for ch, zk, ok_ in (("ipd", "z", "off_ipd"), ("pw", "z_pw", "off_pw")):
+            new = model.molecule_offset(so["ctx"][use], so["y_" + ch][use], ch)
+            d = so[ok_] - new
+            so[zk][m] = so[zk][m] + d / sd[ch]
+            so[ok_] = float(new)
+            moved = max(moved, abs(d))
+        rounds += 1
+        if moved < ITER_TOL:
+            break
+    return rounds
+
+
 def dilate(mask: np.ndarray, e: int) -> np.ndarray:
     """mask widened by e positions on each side (e = 0: unchanged)."""
     if e <= 0 or not mask.any():
@@ -147,13 +193,19 @@ def dilate(mask: np.ndarray, e: int) -> np.ndarray:
     return np.cumsum(d)[:L] > 0
 
 
-def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int) -> Tuple[np.ndarray, int]:
+def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int,
+              offset: str = DEFAULTS["offset"]) -> Tuple[np.ndarray, int]:
     """The keep rule. Returns (kept mask, number of flagged tested positions). so["tested"] is set.
     A tested position is flagged if ANY of the four one-sided p-values (IPD slow and fast, PW slow and fast) is
-    below tau, so the nominal flag rate is about 4 * tau."""
+    below tau, so the nominal flag rate is about 4 * tau. offset "iter" (default) first iterates the strand's
+    speed offsets without its abnormal bases (refine_offsets; so is updated in place, so["offset_rounds"] set);
+    "one" keeps strand_obs's single-pass offsets (v1.0.0)."""
+    if offset not in OFFSET_RULES:
+        raise ValueError(f"offset must be one of {OFFSET_RULES}, not {offset!r}")
     L = so["modelled"].size
     tested = so["modelled"] & ~so["cg"] & ~so["censored"]
     so["tested"] = tested
+    so["offset_rounds"] = refine_offsets(model, law, so, tested) if offset == "iter" else 0
     keep = ~tested                          # unmodelled, CG mask, capped, zero-filled: always kept (rule 1)
     flag = np.zeros(L, bool)
     if tested.any():
@@ -274,7 +326,7 @@ def xm_array(rec) -> np.ndarray:
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
                  min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False,
                  frame_moments: bool = False, cg_extra: int = 0, state: Optional[Dict] = None,
-                 protect_cg: bool = False, zero_untested: bool = True) -> Dict:
+                 protect_cg: bool = False, zero_untested: bool = True, offset: str = DEFAULTS["offset"]) -> Dict:
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
@@ -288,6 +340,9 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     are unchanged, so the kept set is a superset. The extra positions are counted in kept_by_cg_extra.
     zero_untested: zero-filled positions (IPD = PW = 0) are not tested and are kept, counted in why_zero
     (DECISIONS #17). False reproduces v1.0.0, which tested them.
+    offset: "iter" (default) iterates each strand's speed offsets without its abnormal bases before testing
+    (DECISIONS #18); "one" reproduces v1.0.0's single-pass median. Strands whose offsets moved are counted in
+    offset_refined. The state-model path always uses the single-pass offsets.
     state (the experimental statemodel): {"sm": StateModel, "f"/"r": dict(so, sa, path, post)} for strands with
     at least min_passes passes, precomputed in batches by the caller (statemodel.strip_states). The keep rule is
     then statemodel.keep_mask (each value against the states its neighbours support, no CG mask), and the stored
@@ -341,7 +396,8 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
             st["state_positions"] = st.get("state_positions", 0) + int((path > 0).sum())
         else:
             so = strand_obs(model, codes, ipd, pw, n, zero_untested)
-            keep, nflag = keep_mask(model, law, so, tau, pad, gap)
+            keep, nflag = keep_mask(model, law, so, tau, pad, gap, offset)
+            st["offset_refined"] = st.get("offset_refined", 0) + int(so["offset_rounds"] > 0)
             if cg_extra:
                 k1 = _close_gaps(keep | (dilate(so["cg"], cg_extra) & so["modelled"]), gap)
                 nextra = int((k1 & ~keep).sum())            # the extra positions and any gaps they close

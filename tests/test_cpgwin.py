@@ -22,7 +22,7 @@ def test_keep_reasons_reproduce_the_strip_keep_rule(monkeypatch):
     for cg_extra in (0, 2):
         so = _so(L, rng)
         keep, reason = C.keep_reasons(None, None, so, 1e-3, 10, 50, cg_extra)
-        k0, _ = SR.keep_mask(None, None, so, 1e-3, 10, 50)
+        k0, _ = SR.keep_mask(None, None, so, 1e-3, 10, 50, offset="one")   # keep_reasons follows the v1.0.0 offset
         if cg_extra:
             k0 = SR._close_gaps(k0 | (SR.dilate(so["cg"], cg_extra) & so["modelled"]), 50)
         assert (keep == k0).all()

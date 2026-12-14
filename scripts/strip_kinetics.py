@@ -83,6 +83,10 @@ def main():
     ap.add_argument("--test-zero-fill", action="store_true",
                     help="test positions whose IPD and PW are both 0 frames, as v1.0.0 did. By default they are "
                          "not a measurement: never tested, always kept (DECISIONS #17)")
+    ap.add_argument("--one-pass-offset", action="store_true",
+                    help="take each strand's speed offsets as one median over all its bases, as v1.0.0 did. By "
+                         "default the median is retaken without the bases that look abnormal, until it settles "
+                         "(DECISIONS #18)")
     ap.add_argument("--threads", type=int, default=1,
                     help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--state-model", default=None, help="all-context state model prefix (fit_statemodel.py)")
@@ -143,6 +147,7 @@ def main():
                         f"mask=cg_within_+-{model.A}" if (sm is None or a.protect_cg) else "mask=none",
                         "capped=kept",
                         "zero=" + ("tested" if a.test_zero_fill else "untested"),   # absent in older strips: tested
+                        "offset=" + ("one" if (a.one_pass_offset or sm is not None) else "iter"),   # absent: one
                         f"cg_extra={a.cg_extra if (sm is None or a.protect_cg) else 0}",   # absent in older strips: 0
                         "moments=" + ("frames" if a.frame_moments else "z" if a.moments else "none")]
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
@@ -156,7 +161,7 @@ def main():
         tot = dict(records=0, supplementary_or_secondary=0, supplementary_dropped=0, supplementary_kept_own=0,
                    bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
                    why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, why_zero=0, kept_by_flag=0,
-                   kept_by_cg_extra=0)
+                   kept_by_cg_extra=0, offset_refined=0)
         # a supplementary's kinetics are dropped only if its primary is in this input with identical arrays
         lookup = pysam.AlignmentFile(a.inp, "rb") if indexed else None
         if sm is not None:
@@ -167,7 +172,8 @@ def main():
             for rec, drop, stt in zip(recs, drops, states):
                 st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop,
                                      moments=a.moments, frame_moments=a.frame_moments, cg_extra=a.cg_extra,
-                                     state=stt, protect_cg=a.protect_cg, zero_untested=not a.test_zero_fill)
+                                     state=stt, protect_cg=a.protect_cg, zero_untested=not a.test_zero_fill,
+                                     offset="one" if a.one_pass_offset else "iter")
                 for k in st:
                     tot[k] = tot.get(k, 0) + st[k]
                 o.write(rec)

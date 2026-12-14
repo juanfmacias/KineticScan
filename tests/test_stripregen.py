@@ -476,6 +476,7 @@ def test_strip_moments_leave_the_strip_unchanged_and_match_z(setup, tmp_path):
         if xb[0, 0] > 0 and np.isfinite(xb[0, 5]) and o.get_tag("fn") >= 3:
             so = SR.strand_obs(setup["model"], SR.native_codes(o), np.asarray(o.get_tag("fi")),
                                np.asarray(o.get_tag("fp")), int(o.get_tag("fn")))
+            SR.keep_mask(setup["model"], setup["law"], so, 1e-3, 10, 0)   # the strip's offsets (iterated, #18)
             keep = SR.decode_intervals(np.asarray(b.get_tag("Xf")), o.query_length)
             zi, zp = so["z"][~keep], so["z_pw"][~keep]
             assert np.allclose(xb[0, 5:9], [zi.mean(), zi.std(), zp.mean(), zp.std()], atol=1e-4)
@@ -877,7 +878,8 @@ def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
     gets one reason, and residual coding decodes exactly."""
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+    # this analysis reproduces the v1.0.0 single-pass offset
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset",
          "--gap", "50")                                         # the accounting was defined at gap 50
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "acc")
@@ -906,7 +908,8 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
     assert pgs.isolated(np.array([5, 40, 60, 200]), 25).tolist() == [True, False, False, True]
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+    # this analysis reproduces the v1.0.0 single-pass offset
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset",
          "--gap", "50")                                         # strip at gap 50 (pad 10 is the default)
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "pg")
@@ -930,7 +933,8 @@ def test_tau_sweep_reproduces_the_default_strip(setup, tmp_path):
     ts = importlib.util.module_from_spec(spec); spec.loader.exec_module(ts)
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    # this analysis reproduces the v1.0.0 single-pass offset
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset")
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "ts")
     _run("tau_sweep.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--out", out)
@@ -958,7 +962,8 @@ def test_entropy_coding_counts_the_strip_and_scores_held_out(setup, tmp_path):
     assert cc[1] == 4 and cc[0] == 3 and cc[4] == 7 and cc[5] == 8 and cc[14] == 8 and cc[15] == 0
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch")
+    # this analysis reproduces the v1.0.0 single-pass offset
+    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset")
     stats = json.load(open(st + ".strip.json"))["stats"]
     common = ("--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--gap", "0")
     out = str(tmp_path / "cnt")
