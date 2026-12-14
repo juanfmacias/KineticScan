@@ -91,6 +91,9 @@ def strands(rec, model, law, cg_extra, offset="one"):
 
 def run(a):
     import pysam
+    global TAUS
+    if a.taus:
+        TAUS = tuple(float(x) for x in a.taus.split(","))
     rel = REL.load_manifest(a.release)
     REL.verify_release(rel)
     mpath, lpath, _ = REL.release_paths(rel)
@@ -182,9 +185,14 @@ def run(a):
 
 
 def aggregate(a):
+    global TAUS
     acc, tot, parts = None, {}, []
     for path in open(a.manifest).read().split():
         j = json.load(open(path)); z = np.load(path[:-5] + ".npz")
+        if tuple(j["taus"]) != TAUS:
+            if parts:
+                raise SystemExit(f"tau grid differs in {path}")
+            TAUS = tuple(j["taus"])
         acc = {k: z[k].copy() for k in z.files} if acc is None else {k: acc[k] + z[k] for k in z.files}
         for k, v in j["totals"].items():
             tot[k] = tot.get(k, 0) + v
@@ -227,6 +235,7 @@ def main():
     for k in ("--kin", "--release"):
         ap.add_argument(k, required=True)
     ap.add_argument("--ml", default=None, help="likelihood file (same reads, same order); omit for base counts only")
+    ap.add_argument("--taus", default=None, help="comma-separated tau grid (default: the built-in one)")
     ap.add_argument("--offset", choices=("one", "two"), default="one",
                     help="one: the strip's speed offset; two: re-estimated without first-pass abnormal bases")
     ap.add_argument("--skip", type=int, default=0); ap.add_argument("--n", type=int, required=True)
