@@ -25,7 +25,7 @@ from kineticscan import sitectx as S, sitemodel as M, stripregen as SR, release 
 
 OFFS = {"w7": np.arange(-1, 6), "w11": np.arange(-2, 9)}
 ZCAP = 8.0
-TAUS = (1e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2)
+TAUS = (1e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1, 3e-1)
 GRID = np.linspace(-2.0, 5.0, 7001)            # log10 d2 histogram edges
 
 

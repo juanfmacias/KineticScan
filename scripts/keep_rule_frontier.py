@@ -21,6 +21,8 @@ Joint window and ML-protect rules (2026-12-13, Juan: "yes run both measurements"
                               (joint_window_null.py; needs --joint-null; tau_b 0 = joint test alone)
   protect cut, tau_b, pad     F = dilate(p < tau_b, pad) | the footprint span A-1..A+5 (sensing-strand read order)
                               of every A whose stored caller likelihood is >= cut (needs --ml; cut 256 = none)
+  refine  w, tau_r, tau_j     F = (p < 1e-3) | (p < tau_r and the base lies in a window over the tau_j cut)
+                              (Juan 2026-12-14: "a relaxed single cut with a joint test to refine")
 Measured per rule: strand bases and kept bases (both strands); with --ml, for every A outside always-kept zones on
 its sensing strand (A+a <- reverse kinetics, T-a <- forward), whether it is in F, by Jasmine ML bin.
 No regeneration: this only says which rules are worth a real strip.
@@ -48,6 +50,8 @@ RULES = ([("fixed", t) for t in (1e-3, 2e-3, 3e-3, 5e-3, 7e-3, 1e-2, 1.5e-2, 2e-
          + [("region", tl, W, al) for tl in (1e-2, 3e-2, 1e-1) for W in (10, 25, 50) for al in (1e-3, 1e-5, 1e-8)])
 JOINT = [("joint", w, tb, tj) for w in ("w7", "w11") for tb in (0.0, 1e-3, 3e-3, 1e-2)
          for tj in (1e-4, 1e-3, 3e-3, 1e-2, 3e-2)]
+REFINE = [("refine", w, tr, tj) for w in ("w7", "w11") for tr in (1e-2, 2e-2, 3e-2, 5e-2)
+          for tj in (1e-2, 3e-2, 1e-1)]
 PROTECT = [("protect", cut, tb, pd) for cut in (128, 192, 224, 250, 256)
            for tb, pd in ((0.0, 0), (1e-3, 0), (1e-2, 0), (1e-3, 10))]
 PROTECT_OFFS = np.arange(-1, 6)
@@ -60,6 +64,8 @@ def rule_name(r):
         return f"hyst strong={r[1]:g} weak={r[2]:g} w={r[3]}"
     if r[0] == "joint":
         return f"joint {r[1]} base={r[2]:g} joint={r[3]:g}"
+    if r[0] == "refine":
+        return f"refine {r[1]} relaxed={r[2]:g} joint={r[3]:g}"
     if r[0] == "protect":
         return f"protect ML>={r[1]} base={r[2]:g} pad={r[3]}"
     return f"region lenient={r[1]:g} W={r[2]} alpha={r[3]:g}"
@@ -88,7 +94,7 @@ def joint_sets(rules, p, so, tested, b, null, jstat):
     ex = {}
     counted = set()
     for ri, r in enumerate(rules):
-        if r[0] != "joint":
+        if r[0] not in ("joint", "refine"):
             continue
         _, w, tb, tj = r
         if w not in ex:
@@ -97,14 +103,16 @@ def joint_sets(rules, p, so, tested, b, null, jstat):
             nl = null[w].get(b)
             ex[w] = (a, JW.d2(X, nl["mu"], nl["P"]) if (nl is not None and a.size) else None, nl, offs)
         a, d, nl, offs = ex[w]
+        strict = tested & (p < 1e-3)
         base = tested & (p < tb) if tb > 0 else np.zeros(p.size, bool)
         if d is None:
-            out[ri] = base
+            out[ri] = strict if r[0] == "refine" else base
             continue
         hit = d > nl["cut"][tj]
         if (w, tj) not in counted:                         # count each window/tau once per strand
             counted.add((w, tj)); jstat[(w, tj)][0] += a.size; jstat[(w, tj)][1] += int(hit.sum())
-        out[ri] = base | span(a[hit], offs, p.size)
+        cover = span(a[hit], offs, p.size)
+        out[ri] = (strict | (base & cover)) if r[0] == "refine" else (base | cover)
     return out
 
 
@@ -116,7 +124,7 @@ def flag_sets(p, tested):
     enr = {}
     nt = {}
     for ri, r in enumerate(RULES):
-        if r[0] in ("joint", "protect"):
+        if r[0] in ("joint", "refine", "protect"):
             continue
         if r[0] == "fixed":
             out[ri] = f(r[1])
@@ -142,9 +150,9 @@ def run(a):
     mpath, lpath, _ = REL.release_paths(rel)
     model = M.ExpectedModel(mpath, molpause=False)
     law = NL.load(model, lpath)
-    rules = list(RULES) + (JOINT if a.joint_null else []) + (PROTECT if a.ml else [])
+    rules = list(RULES) + (JOINT + REFINE if a.joint_null else []) + (PROTECT if a.ml else [])
     null = JW.load_null(a.joint_null)[1] if a.joint_null else None
-    jstat = {(r[1], r[3]): [0, 0] for r in rules if r[0] == "joint"}
+    jstat = {(r[1], r[3]): [0, 0] for r in rules if r[0] in ("joint", "refine")}
     pr_idx = [ri for ri, r in enumerate(rules) if r[0] == "protect"]
     nR, nS, nB = len(rules), len(SITES), len(BINS)
     kept = np.zeros(nR, np.int64); flagged = np.zeros(nR, np.int64)
