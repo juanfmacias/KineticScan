@@ -35,7 +35,7 @@ ITER_TOL, ITER_MAX = 1e-3, 6
 CLUSTER = 10
 TAUS = (1e-3, 1e-2, 3e-2)
 METHODS = ("one", "two", "iter")
-CONDS = ([("scattered", f, k) for f in (0.0, 0.01, 0.05, 0.10, 0.25, 0.40) for k in (2.0, 4.0)]
+CONDS = ([("scattered", f, k) for f in (0.0, 0.01, 0.05, 0.10, 0.25, 0.40) for k in (2.0, 4.0, 8.0)]
          + [("clustered", f, 2.0) for f in (0.05, 0.25)])
 
 
