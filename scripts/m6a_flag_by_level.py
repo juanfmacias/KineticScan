@@ -33,10 +33,38 @@ PADS = (0, 3, 10)
 SITES = ("A+a", "T-a")
 CATS = ("flagged", "pad_only", "rebuilt")
 SB_STEP, SB_N = 0.1, 151           # -log10 p bins 0..15 in 0.1, last = beyond
+D_EDGES = np.linspace(-0.5, 0.5, 201)  # histogram of the two-pass IPD offset change (log units)
 
 
-def strands(rec, model, law, cg_extra):
-    """Per strand in forward coordinates: tested, pmin, always (always-kept mask); None if no kinetics."""
+CLEAN_TAU, CLEAN_PAD = 1e-2, 5                     # two-pass offset: drop p < CLEAN_TAU (any test) and +-CLEAN_PAD
+
+
+def two_pass(model, law, so, tested, pmin):
+    """Re-estimate the strand's IPD and PW speed offsets without its abnormal bases (first-pass p < CLEAN_TAU on any
+    of the four tests, widened by CLEAN_PAD), shift z and z_pw by the change, and return the new so and the IPD
+    offset change. Fewer than MIN_MOL_OBS bases left: unchanged."""
+    ok, cens = so["modelled"], so["censored"]
+    keep = ok & ~cens & ~SR.dilate(tested & (pmin < CLEAN_TAU), CLEAN_PAD)
+    if keep.sum() < M.MIN_MOL_OBS:
+        return so, 0.0
+    m = np.flatnonzero(ok)
+    n = np.full(m.size, so["n"], float)
+    new = dict(so)
+    d_ipd = 0.0
+    for ch, zk, ok_ in (("ipd", "z", "off_ipd"), ("pw", "z_pw", "off_pw")):
+        off = model.molecule_offset(so["ctx"][keep], so["y_" + ch][keep], ch)
+        _, var = model.expected(so["ctx"][m], n, ch)
+        z = so[zk].copy()
+        z[m] = z[m] + (so[ok_] - off) / np.sqrt(var)
+        new[zk] = z; new[ok_] = off
+        if ch == "ipd":
+            d_ipd = so[ok_] - off
+    return new, d_ipd
+
+
+def strands(rec, model, law, cg_extra, offset="one"):
+    """Per strand in forward coordinates: tested, pmin, margin; None if no kinetics. offset "two": p-values after
+    the two-pass speed offset."""
     res = {}
     for name, ipd, pw, n, codes in SR._strands(rec):
         if ipd is None or n < 1:
@@ -49,11 +77,15 @@ def strands(rec, model, law, cg_extra):
         tested = so["modelled"] & ~so["cg"] & ~so["censored"]
         t = np.flatnonzero(tested)
         pmin = np.ones(L)
+        d_ipd = 0.0
         if t.size:
             pmin[t] = PG.four_p(model, law, so, t).min(axis=0)
+            if offset == "two":
+                so, d_ipd = two_pass(model, law, so, tested, pmin)
+                pmin[t] = PG.four_p(model, law, so, t).min(axis=0)
         margin = SR.dilate(so["cg"], cg_extra) & so["modelled"] if cg_extra else np.zeros(L, bool)
         f = (lambda x: x[::-1]) if name == "r" else (lambda x: x)
-        res[name] = dict(tested=f(tested), pmin=f(pmin), margin=f(margin))
+        res[name] = dict(tested=f(tested), pmin=f(pmin), margin=f(margin), d_ipd=d_ipd)
     return res
 
 
@@ -68,27 +100,45 @@ def run(a):
     always = np.zeros((len(SITES), 256), np.int64)
     allml = np.zeros((len(SITES), 256), np.int64)
     score = np.zeros((len(SITES), SB_N, 256), np.int64)
+    bases = np.zeros((len(TAUS), len(PADS), 2), np.int64)       # [tau, pad, (flagged, kept)] over both strands
+    base_tot = np.zeros(2, np.int64)                             # (all strand bases, tested)
+    d_off = []                                                   # two-pass change of the IPD offset, per strand
     tot = dict(records=0, reads_no_kin=0, reads_no_mm=0, name_mismatch=0, seq_mismatch=0)
     kb = pysam.AlignmentFile(a.kin, "rb", check_sq=False)
-    mb = pysam.AlignmentFile(a.ml, "rb", check_sq=False)
     ki = (r for r in kb.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary))
-    mi = (r for r in mb.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary))
+    if a.ml:
+        mb = pysam.AlignmentFile(a.ml, "rb", check_sq=False)
+        mi = (r for r in mb.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary))
+    else:
+        mb, mi = None, iter(lambda: None, 0)                     # no likelihoods: base counts only
     for _ in range(a.skip):
-        next(ki); next(mi)
+        next(ki)
+        if mb is not None:
+            next(mi)
     for rk, rm in zip(ki, mi):
         if tot["records"] >= a.n:
             break
         tot["records"] += 1
-        if rk.query_name != rm.query_name:
-            tot["name_mismatch"] += 1
-            raise SystemExit(f"record order differs at {rk.query_name} / {rm.query_name}")
         seq = rk.query_sequence
-        if seq != rm.query_sequence:
-            tot["seq_mismatch"] += 1
-            continue
-        st = strands(rk, model, law, a.cg_extra)
+        if rm is not None:
+            if rk.query_name != rm.query_name:
+                tot["name_mismatch"] += 1
+                raise SystemExit(f"record order differs at {rk.query_name} / {rm.query_name}")
+            if seq != rm.query_sequence:
+                tot["seq_mismatch"] += 1
+                continue
+        st = strands(rk, model, law, a.cg_extra, a.offset)
         if st["f"] is None or st["r"] is None:
             tot["reads_no_kin"] += 1
+            continue
+        for s_ in (st["f"], st["r"]):
+            d_off.append(s_["d_ipd"])
+            base_tot += (s_["tested"].size, int(s_["tested"].sum()))
+            for ti, tau in enumerate(TAUS):
+                flag = s_["tested"] & (s_["pmin"] < tau)
+                for pi, p in enumerate(PADS):
+                    bases[ti, pi] += (int(flag.sum()), int(PG.grid_keep(s_["tested"], flag, s_["margin"], p, 0).sum()))
+        if rm is None:
             continue
         sites, modes = MC.ml_sites(rm, seq)
         if all(m is None for m in modes.values()):
@@ -117,9 +167,13 @@ def run(a):
                     for ci, m in enumerate((fa, keep & ~fa, ~keep)):
                         if m.any():
                             cat[j, ti, pi, ci] += np.bincount(ml[m], minlength=256)
-    kb.close(); mb.close()
-    np.savez_compressed(a.out + ".npz", cat=cat, always=always, allml=allml, score=score)
-    S.write_json(dict(totals=tot, taus=TAUS, pads=PADS, sites=SITES, cats=CATS,
+    kb.close()
+    if mb is not None:
+        mb.close()
+    np.savez_compressed(a.out + ".npz", cat=cat, always=always, allml=allml, score=score, bases=bases,
+                        base_tot=base_tot, d_off_hist=np.histogram(d_off, bins=D_EDGES)[0])
+    S.write_json(dict(totals=tot, taus=TAUS, pads=PADS, sites=SITES, cats=CATS, offset=a.offset,
+                      clean_tau=CLEAN_TAU, clean_pad=CLEAN_PAD,
                       score_bins=dict(step=SB_STEP, n=SB_N),
                       provenance=S.provenance(a.kin, dict(vars(a), release_dir=rel["_dir"],
                                                           release_manifest_sha256=rel["_sha256"],
@@ -149,6 +203,16 @@ def aggregate(a):
         for j, site in enumerate(SITES):
             for bi, v in np.argwhere(acc["score"][j] > 0):
                 fh.write(f"{site}\t{bi}\t{v}\t{acc['score'][j, bi, v]}\n")
+    with open(a.out + ".bases.tsv", "w") as fh:
+        fh.write("tau\tpad\tstrand_bases\ttested\tflagged\tkept\n")
+        for ti, tau in enumerate(TAUS):
+            for pi, p in enumerate(PADS):
+                fh.write(f"{tau:g}\t{p}\t{acc['base_tot'][0]}\t{acc['base_tot'][1]}\t{acc['bases'][ti, pi, 0]}"
+                         f"\t{acc['bases'][ti, pi, 1]}\n")
+    with open(a.out + ".doff.tsv", "w") as fh:
+        fh.write("lo\thi\tstrands\n")
+        for i, c in enumerate(acc["d_off_hist"]):
+            fh.write(f"{D_EDGES[i]:.3f}\t{D_EDGES[i + 1]:.3f}\t{c}\n")
     S.write_json(dict(totals=tot, parts=parts, taus=TAUS, pads=PADS, cats=CATS), a.out + ".json")
     print(json.dumps(tot))
 
@@ -160,8 +224,11 @@ def main():
     if cmd == "aggregate":
         ap.add_argument("--manifest", required=True)
         return aggregate(ap.parse_args())
-    for k in ("--kin", "--ml", "--release"):
+    for k in ("--kin", "--release"):
         ap.add_argument(k, required=True)
+    ap.add_argument("--ml", default=None, help="likelihood file (same reads, same order); omit for base counts only")
+    ap.add_argument("--offset", choices=("one", "two"), default="one",
+                    help="one: the strip's speed offset; two: re-estimated without first-pass abnormal bases")
     ap.add_argument("--skip", type=int, default=0); ap.add_argument("--n", type=int, required=True)
     ap.add_argument("--cg-extra", type=int, default=2)
     run(ap.parse_args())
