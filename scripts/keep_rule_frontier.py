@@ -23,6 +23,7 @@ Joint window and ML-protect rules (2026-12-13, Juan: "yes run both measurements"
                               of every A whose stored caller likelihood is >= cut (needs --ml; cut 256 = none)
   refine  w, tau_r, tau_j     F = (p < 1e-3) | (p < tau_r and the base lies in a window over the tau_j cut)
                               (Juan 2026-12-14: "a relaxed single cut with a joint test to refine")
+  ctxtau  table               F = p < the table's cut for the base's centred 5-mer (ctx_tau.py; needs --ctx-tau)
 Measured per rule: strand bases and kept bases (both strands); with --ml, for every A outside always-kept zones on
 its sensing strand (A+a <- reverse kinetics, T-a <- forward), whether it is in F, by Jasmine ML bin.
 No regeneration: this only says which rules are worth a real strip.
@@ -40,6 +41,8 @@ _spec = importlib.util.spec_from_file_location("m6a_concordance", os.path.join(H
 MC = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(MC)
 _spec = importlib.util.spec_from_file_location("joint_window_null", os.path.join(HERE, "joint_window_null.py"))
 JW = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(JW)
+_spec = importlib.util.spec_from_file_location("ctx_tau", os.path.join(HERE, "ctx_tau.py"))
+CT = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(CT)
 PG = MC.PG
 
 SITES = ("A+a", "T-a")
@@ -64,6 +67,8 @@ def rule_name(r):
         return f"hyst strong={r[1]:g} weak={r[2]:g} w={r[3]}"
     if r[0] == "joint":
         return f"joint {r[1]} base={r[2]:g} joint={r[3]:g}"
+    if r[0] == "ctxtau":
+        return f"ctxtau {r[1]}"
     if r[0] == "refine":
         return f"refine {r[1]} relaxed={r[2]:g} joint={r[3]:g}"
     if r[0] == "protect":
@@ -124,7 +129,7 @@ def flag_sets(p, tested):
     enr = {}
     nt = {}
     for ri, r in enumerate(RULES):
-        if r[0] in ("joint", "refine", "protect"):
+        if r[0] in ("joint", "refine", "protect", "ctxtau"):
             continue
         if r[0] == "fixed":
             out[ri] = f(r[1])
@@ -150,7 +155,10 @@ def run(a):
     mpath, lpath, _ = REL.release_paths(rel)
     model = M.ExpectedModel(mpath, molpause=False)
     law = NL.load(model, lpath)
-    rules = list(RULES) + (JOINT + REFINE if a.joint_null else []) + (PROTECT if a.ml else [])
+    ctab = json.load(open(a.ctx_tau))["tables"] if a.ctx_tau else {}
+    rules = (list(RULES) + (JOINT + REFINE if a.joint_null else []) + (PROTECT if a.ml else [])
+             + [("ctxtau", name) for name in ctab])
+    ctau = {ri: np.asarray(ctab[r[1]]) for ri, r in enumerate(rules) if r[0] == "ctxtau"}
     null = JW.load_null(a.joint_null)[1] if a.joint_null else None
     jstat = {(r[1], r[3]): [0, 0] for r in rules if r[0] in ("joint", "refine")}
     pr_idx = [ri for ri, r in enumerate(rules) if r[0] == "protect"]
@@ -199,6 +207,10 @@ def run(a):
             fs = flag_sets(p, tested)
             if null is not None:
                 fs.update(joint_sets(rules, p, so, tested, model.pass_bin(int(n)), null, jstat))
+            if ctau:
+                c5 = CT.ctx5(so, model.A)
+                for ri, tab in ctau.items():
+                    fs[ri] = tested & (p < tab[c5])
             base_tot += (ipd.size, int(tested.sum()), int(always.sum()))
             for ri, F in fs.items():
                 kept[ri] += int((always | F).sum()); flagged[ri] += int((F & ~always).sum())
@@ -295,6 +307,7 @@ def main():
         return aggregate(ap.parse_args())
     ap.add_argument("--kin", required=True); ap.add_argument("--ml", default=None)
     ap.add_argument("--joint-null", default=None)
+    ap.add_argument("--ctx-tau", default=None, help="ctx_tau.py tables JSON: one per-context cut rule per table")
     ap.add_argument("--release", required=True)
     ap.add_argument("--cg-extra", type=int, default=2)
     ap.add_argument("--skip", type=int, default=0); ap.add_argument("--n", type=int, required=True)

@@ -187,12 +187,16 @@ def regen_setup(sp, release, R):
             R.fail("files", f"model fingerprint {model.fingerprint} != {sp['fingerprint']}")
             return None, checks
         law, rl = NL.load(model, law_path), NL.load(model, rl_path)
-        if (float(rl["tau"]), int(rl["pad"]), int(rl["gap"])) != (float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
+        if sp.get("tau") == "ctx":
+            if (int(rl["pad"]), int(rl["gap"])) != (int(sp["pad"]), int(sp["gap"])):
+                R.fail("files", "F5 law fitted for another pad/gap")
+                return None, checks
+        elif (float(rl["tau"]), int(rl["pad"]), int(rl["gap"])) != (float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
             R.fail("files", "F5 law fitted for another tau/pad/gap")
             return None, checks
         sm = SM.StateModel.load(sp["state_model"]) if "state_model" in sp else None
         R.ok("files_checked")
-        return dict(model=model, law=law, sampler=NL.Sampler(rl), tau=float(sp["tau"]), sm=sm), checks
+        return dict(model=model, law=law, sampler=NL.Sampler(rl), tau=SR.strip_tau(sp), sm=sm), checks
     except (FileNotFoundError, REL.ChecksumMismatch, ValueError) as e:
         R.fail("files", str(e))
         return None, None

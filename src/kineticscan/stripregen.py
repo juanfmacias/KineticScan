@@ -133,6 +133,37 @@ def strand_obs(model: M.ExpectedModel, codes: np.ndarray, ipd: np.ndarray, pw: n
     return out
 
 
+NCTX5 = 4 ** 5
+
+
+def ctx5_rows(ctx: np.ndarray, A: int) -> np.ndarray:
+    """Index 0..1023 of the 5-mer centred on each row's base (read order of the tested strand)."""
+    c = ctx[:, A - 2:A + 3].astype(np.int64)
+    return (((c[:, 0] * 4 + c[:, 1]) * 4 + c[:, 2]) * 4 + c[:, 3]) * 4 + c[:, 4]
+
+
+def tau_at(tau, ctx_rows: np.ndarray, A: int):
+    """The keep cut for these rows: tau itself if it is a number, else a per-context table (NCTX5 cuts, one per
+    centred 5-mer; strip_kinetics.py --ctx-tau) looked up for each row."""
+    if np.ndim(tau) == 0:
+        return tau
+    return np.asarray(tau)[ctx5_rows(ctx_rows, A)]
+
+
+def format_ctx_tau(tau) -> str:
+    return ",".join(f"{float(x):g}" for x in tau)
+
+
+def strip_tau(sp: Dict):
+    """The strip's cut from its @CO items: a float, or the per-context table (array of NCTX5) for tau=ctx."""
+    if sp.get("tau") == "ctx":
+        t = np.array([float(x) for x in sp["ctx_tau"].split(",")])
+        if t.size != NCTX5:
+            raise ValueError(f"ctx_tau has {t.size} values, expected {NCTX5}")
+        return t
+    return float(sp["tau"])
+
+
 def min_p(model, law, so: Dict, t: np.ndarray) -> np.ndarray:
     """The smallest of the four one-sided p-values (IPD slow, IPD fast, PW slow, PW fast) at strand positions t:
     what the keep rule compares with tau. IPD slow comes from the law for a v3 (whole-read) law, else from the
@@ -210,7 +241,7 @@ def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int,
     flag = np.zeros(L, bool)
     if tested.any():
         t = np.flatnonzero(tested)
-        flag[t] = min_p(model, law, so, t) < tau
+        flag[t] = min_p(model, law, so, t) < tau_at(tau, so["ctx"][t], model.A)
     if flag.any():
         # pad flagged positions by +-pad
         f = np.flatnonzero(flag)
@@ -323,10 +354,68 @@ def xm_array(rec) -> np.ndarray:
     return xm.reshape(2, -1)
 
 
+PROTECT_SPAN = (-1, 5)        # protect: bases kept around a protected call, in the sensing strand's read order
+
+
+def parse_protect(spec: str):
+    """--protect-calls "A+a:224,T-a:224" -> [("A", "+", "a", 224), ...]. Each item: canonical base, MM strand,
+    modification code, and the smallest caller likelihood (ML, 0-255) that protects the call."""
+    out = []
+    for item in spec.split(","):
+        item = item.strip()
+        bad = ValueError(f"--protect-calls item {item!r}: expected BASE STRAND CODE:CUT, e.g. A+a:224")
+        try:
+            site, cut = item.rsplit(":", 1)
+            base, strand, code, cut = site[0], site[1], site[2:], int(cut)
+        except (ValueError, IndexError):
+            raise bad
+        if base not in "ACGT" or strand not in "+-" or not code or not 0 <= cut <= 255:
+            raise bad
+        out.append((base, strand, code, cut))
+    return out
+
+
+def protect_masks(rec, specs, span=PROTECT_SPAN):
+    """Per kinetics strand ("f", "r"): positions to keep around every call in specs. Calls are read from the
+    MM/ML tags in the native read orientation (pysam modified_bases_forward); p is the read base the MM item
+    counts (A for A+a, T for T-a). A '+' call (the read's own base modified) is sensed by the reverse kinetics
+    (index L-1-p); a '-' call (the paired base on the complement modified) by the forward kinetics (index p), as
+    in the m6A analyses (ELN 10e). The span runs span[0]..span[1] bases around the call in that strand's read order.
+    Returns (masks, n_calls, n_base_mismatch); calls whose read base is not the expected one are counted, skipped."""
+    L = rec.query_length
+    masks = {"f": np.zeros(L, bool), "r": np.zeros(L, bool)}
+    try:
+        mb = rec.modified_bases_forward or {}
+    except Exception:
+        mb = {}
+    if not mb or not specs:
+        return masks, 0, 0
+    seq = rec.get_forward_sequence() or ""
+    ncall = nbad = 0
+    for base, strand, code, cut in specs:
+        sidx = 0 if strand == "+" else 1
+        want = base                                        # MM counts the read's own base on either strand (T-a: read T)
+        name = "r" if strand == "+" else "f"
+        for key, calls in mb.items():
+            if key[0] != base or key[1] != sidx or str(key[2]) != code:
+                continue
+            pos = np.array([p for p, q in calls if q >= cut], np.int64)
+            if pos.size == 0:
+                continue
+            ok = np.array([0 <= p < len(seq) and seq[p] == want for p in pos], bool)
+            nbad += int((~ok).sum()); pos = pos[ok]; ncall += int(pos.size)
+            idx = (L - 1 - pos) if name == "r" else pos
+            for o in range(span[0], span[1] + 1):
+                q = idx + o
+                masks[name][q[(q >= 0) & (q < L)]] = True
+    return masks, ncall, nbad
+
+
 def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=DEFAULTS["gap"],
                  min_passes=DEFAULTS["min_passes"], drop_copy: bool = True, moments: bool = False,
                  frame_moments: bool = False, cg_extra: int = 0, state: Optional[Dict] = None,
-                 protect_cg: bool = False, zero_untested: bool = True, offset: str = DEFAULTS["offset"]) -> Dict:
+                 protect_cg: bool = False, zero_untested: bool = True, offset: str = DEFAULTS["offset"],
+                 protect=None) -> Dict:
     """Strip one record in place. Returns stats. A supplementary/secondary record's kinetics are dropped only if
     drop_copy is True (the caller has checked that its primary is in the same input with identical arrays);
     otherwise it is stripped like a primary.
@@ -347,7 +436,10 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
     at least min_passes passes, precomputed in batches by the caller (statemodel.strip_states). The keep rule is
     then statemodel.keep_mask (each value against the states its neighbours support, no CG mask), and the stored
     path goes into Xk (forward) / Xl (reverse), zeroed at kept positions. protect_cg: the CG mask and
-    cg_extra are kept as before, on top of the state rule. Without protect_cg, cg_extra is ignored."""
+    cg_extra are kept as before, on top of the state rule. Without protect_cg, cg_extra is ignored.
+    protect (opt-in, off by default): parse_protect's list. Also keep PROTECT_SPAN around every modification call
+    in the record's MM/ML tags at or above its cut (protect_masks), on top of every other rule; counted in
+    kept_by_protect, protect_calls and protect_base_mismatch. Strands below min_passes are kept whole anyway."""
     if frame_moments and not moments:
         raise ValueError("frame_moments needs moments (Xm layout: 5 + 4 z moments + 4 frame moments)")
     st = dict(bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
@@ -361,6 +453,10 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
         rec.set_tag("Xs", "supplementary" if rec.is_supplementary else "secondary", "Z")
         return st
     xm = []
+    pmask = None
+    if protect:
+        pmask, ncall, nbad = protect_masks(rec, protect)
+        st.update(protect_calls=ncall, protect_base_mismatch=nbad, kept_by_protect=0)
     for name, ipd, pw, n, codes in _strands(rec):
         ivtag, itag, ptag = ("Xf", "Xi", "Xp") if name == "f" else ("Xr", "Xj", "Xq")
         ktag = "Xk" if name == "f" else "Xl"
@@ -403,6 +499,10 @@ def strip_record(rec, model, law, tau=DEFAULTS["tau"], pad=DEFAULTS["pad"], gap=
                 nextra = int((k1 & ~keep).sum())            # the extra positions and any gaps they close
                 keep = k1
                 st["kept_by_cg_extra"] = st.get("kept_by_cg_extra", 0) + nextra
+        if pmask is not None and n >= min_passes and pmask[name].size == L and pmask[name].any():
+            k1 = _close_gaps(keep | pmask[name], gap)
+            st["kept_by_protect"] += int((k1 & ~keep).sum())
+            keep = k1
         dt = _kin_dtype(ipd)
         rec.set_tag(ivtag, array.array("I", encode_intervals(keep).tolist()))
         rec.set_tag(itag, array.array(dt, ipd[keep].tolist()))
@@ -516,7 +616,7 @@ def _draw_frames(model, sampler, rng, ctx, n, off_ipd, off_pw, raw=False, law=No
             qa, qb = q(a), q(b)
             so = dict(z=(np.log1p(qa) - off_ipd - mu[idx]) / sd[idx],
                       z_pw=(np.log1p(qb) - off_pw - mup[idx]) / sdp[idx], ctx=ctx[idx], n=n)
-            bad |= min_p(model, law, so, np.arange(idx.size)) < tau
+            bad |= min_p(model, law, so, np.arange(idx.size)) < tau_at(tau, ctx[idx], model.A)
         return bad
 
     # a stratified law draws z by each channel's expected log1p frames (mu + strand offset)
@@ -712,7 +812,7 @@ def anchors(model, law, tau, ctx, ok, keep, ipd, pw, n, off_ipd, off_pw):
     zp[t] = (np.log1p(_to_frames(pw[t])) - off_pw - mup) / np.sqrt(varp)
     if tau is not None:
         so = dict(z=zi, z_pw=zp, ctx=ctx, n=n)
-        a[t[min_p(model, law, so, t) < tau]] = False
+        a[t[min_p(model, law, so, t) < tau_at(tau, ctx[t], model.A)]] = False
     return a, zi, zp
 
 

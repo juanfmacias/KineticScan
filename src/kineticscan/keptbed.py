@@ -68,6 +68,11 @@ def strip_settings(hdr: Dict) -> Dict:
         raise KeptBedError(f"stripped-file format {p.get('format')} is not {SR.FORMAT}")
     if "state_model" in p:
         raise KeptBedError("strips made with a state model are not supported (their keep rule differs)")
+    if p.get("tau") == "ctx":
+        raise KeptBedError("strips made with --ctx-tau (per-context cuts) are not supported yet")
+    if "protect" in p:
+        raise KeptBedError("strips made with --protect-calls are not supported (their kept set also follows the "
+                           "caller's MM/ML tags)")
     mask = p.get("mask", "")
     if not mask.startswith("cg_within_+-"):
         raise KeptBedError(f"unsupported mask '{mask}' (expected cg_within_+-A)")

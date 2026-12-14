@@ -9,6 +9,17 @@
   Xk/Xl. --protect-cg keeps the CG mask and --cg-extra on top. Records are processed in chunks so the
   state decoding is batched; output order is unchanged.
 
+  [--protect-calls A+a:224,T-a:224]  opt-in, off by default: also keep the kinetics from 1 base before to 5
+  after every modification call in the input's MM/ML tags at or above its likelihood cut (0-255), e.g. Jasmine's
+  m6A on Fiber-seq. It keeps the footprint of what a caller already reported, so the file grows (Fiber-seq,
+  A+a/T-a at 224: about 10-20 points of the original BAM, ELN 10e) and the strip depends on that caller's
+  version, recorded in the @CO line. Kept-BED export refuses these strips.
+
+  [--ctx-tau TABLES.json --ctx-tau-table NAME]  experimental, off by default: one cut per centred 5-mer instead
+  of --tau, from a table set on the library's own p-values (scripts/ctx_tau.py; ELN 10e). The 1024 cuts are
+  written into the @CO line (tau=ctx, ctx_tau=...), so the stripped file stays self-contained; regeneration needs
+  an explicit --regen-law. Kept-BED export refuses these strips.
+
   [--release DIR]  take the model, strip law and F5 law (the per-strand standardized regeneration law) from a
   frozen release (freeze_release.py) instead of --model/--nulllaw; the release's files are checked against its MANIFEST first.
 
@@ -87,6 +98,12 @@ def main():
                     help="take each strand's speed offsets as one median over all its bases, as v1.0.0 did. By "
                          "default the median is retaken without the bases that look abnormal, until it settles "
                          "(DECISIONS #18)")
+    ap.add_argument("--protect-calls", default=None, metavar="SPEC",
+                    help="opt-in: also keep 1 base before to 5 after every MM/ML call at or above its cut, "
+                         "e.g. A+a:224,T-a:224 (default off)")
+    ap.add_argument("--ctx-tau", default=None, metavar="TABLES.json",
+                    help="experimental: per-context cuts (ctx_tau.py tables) instead of --tau")
+    ap.add_argument("--ctx-tau-table", default=None, metavar="NAME", help="which table in --ctx-tau")
     ap.add_argument("--threads", type=int, default=1,
                     help="worker processes; records are split into contiguous shards and the output is the same")
     ap.add_argument("--state-model", default=None, help="all-context state model prefix (fit_statemodel.py)")
@@ -114,6 +131,26 @@ def main():
         sys.exit(f"{a.model} is a {model.context}-context model; strip needs a read-context model")
     if a.min_passes is None:
         a.min_passes = int(model.meta.get("min_passes", 3))
+    tau = a.tau
+    ctx_info = None
+    if a.ctx_tau:
+        if a.state_model:
+            sys.exit("--ctx-tau does not work with --state-model")
+        import hashlib
+        import numpy as np
+        tj = json.load(open(a.ctx_tau))
+        if a.ctx_tau_table not in tj.get("tables", {}):
+            sys.exit(f"--ctx-tau-table {a.ctx_tau_table!r} is not in {a.ctx_tau} ({sorted(tj.get('tables', {}))})")
+        tau = np.asarray(tj["tables"][a.ctx_tau_table], float)
+        if tau.size != SR.NCTX5:
+            sys.exit(f"{a.ctx_tau}: table has {tau.size} cuts, expected {SR.NCTX5}")
+        ctx_info = dict(name=a.ctx_tau_table, sha256=hashlib.sha256(open(a.ctx_tau, "rb").read()).hexdigest())
+    protect = None
+    if a.protect_calls:
+        try:
+            protect = SR.parse_protect(a.protect_calls)
+        except ValueError as e:
+            sys.exit(str(e))
     if a.protect_cg and not a.state_model:
         sys.exit("--protect-cg needs --state-model")
     sm = SM.StateModel.load(a.state_model) if a.state_model else None
@@ -142,7 +179,7 @@ def main():
         co = "\t".join(["kineticscan-strip", f"ks_version={prov['kineticscan_version']}", f"format={SR.FORMAT}",
                         f"model={os.path.abspath(a.model)}",
                         f"fingerprint={model.fingerprint}", f"context={model.context}",
-                        f"nulllaw={os.path.abspath(law_path)}", f"tau={a.tau}", f"pad={a.pad}", f"gap={a.gap}",
+                        f"nulllaw={os.path.abspath(law_path)}", f"tau={'ctx' if ctx_info else a.tau}", f"pad={a.pad}", f"gap={a.gap}",
                         f"min_passes={a.min_passes}",
                         f"mask=cg_within_+-{model.A}" if (sm is None or a.protect_cg) else "mask=none",
                         "capped=kept",
@@ -153,6 +190,16 @@ def main():
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
                            f"states={sm.S}"] if sm is not None else [])
                        + checksums)
+        if ctx_info:
+            co += (f"\tctx_tau_table={ctx_info['name'].replace(' ', '_')}\tctx_tau_source_sha256={ctx_info['sha256']}"
+                   f"\tctx_tau={SR.format_ctx_tau(tau)}")
+        if protect:
+            callers = [f"{g.get('PN', g.get('ID'))}:{g.get('VN', '?')}" for g in hdr.get("PG", [])
+                       if any(x in str(g.get("PN") or g.get("ID", "")).lower()
+                              for x in ("jasmine", "primrose", "fibertools", "fiberseq", "dorado", "modkit"))]
+            co += ("\tprotect=" + ",".join(f"{b}{s}{c}:{t}" for b, s, c, t in protect)
+                   + f"\tprotect_span={SR.PROTECT_SPAN[0]}..{SR.PROTECT_SPAN[1]}"
+                   + "\tprotect_caller=" + (";".join(callers) or "unknown"))
         hdr, removed = SR.strip_header(hdr, pg, co)
         indexed = sorted_ and b.has_index()
 
@@ -162,6 +209,8 @@ def main():
                    bases=0, kept=0, flagged=0, strands=0, tested=0, always_kept=0,
                    why_low_pass=0, why_unmodelled=0, why_cg=0, why_capped=0, why_zero=0, kept_by_flag=0,
                    kept_by_cg_extra=0, offset_refined=0)
+        if protect:
+            tot.update(kept_by_protect=0, protect_calls=0, protect_base_mismatch=0)
         # a supplementary's kinetics are dropped only if its primary is in this input with identical arrays
         lookup = pysam.AlignmentFile(a.inp, "rb") if indexed else None
         if sm is not None:
@@ -170,10 +219,10 @@ def main():
         def flush(recs, drops):
             states = state_inputs(recs, drops, model, sm, a.min_passes, not a.test_zero_fill) if sm is not None else [None] * len(recs)
             for rec, drop, stt in zip(recs, drops, states):
-                st = SR.strip_record(rec, model, law, a.tau, a.pad, a.gap, a.min_passes, drop_copy=drop,
+                st = SR.strip_record(rec, model, law, tau, a.pad, a.gap, a.min_passes, drop_copy=drop,
                                      moments=a.moments, frame_moments=a.frame_moments, cg_extra=a.cg_extra,
                                      state=stt, protect_cg=a.protect_cg, zero_untested=not a.test_zero_fill,
-                                     offset="one" if a.one_pass_offset else "iter")
+                                     offset="one" if a.one_pass_offset else "iter", protect=protect)
                 for k in st:
                     tot[k] = tot.get(k, 0) + st[k]
                 o.write(rec)
@@ -222,7 +271,7 @@ def main():
     tot["flag_rate_of_tested"] = tot["flagged"] / max(tot["tested"], 1)       # nominal about 4 * tau
     tot["kept_breakdown_fraction_of_bases"] = {k: tot[k] / max(tot["bases"], 1) for k in
                                                ("why_low_pass", "why_unmodelled", "why_cg", "why_capped", "why_zero", "kept_by_flag",
-                                                "kept_by_cg_extra")}
+                                                "kept_by_cg_extra") + (("kept_by_protect",) if protect else ())}
     tot["bytes_in"] = os.path.getsize(a.inp); tot["bytes_out"] = os.path.getsize(a.out)
     tot["size_ratio"] = tot["bytes_out"] / max(tot["bytes_in"], 1)
     tot["seconds"] = round(time.time() - t0, 1)

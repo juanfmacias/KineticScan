@@ -111,6 +111,8 @@ def main():
                 sys.exit(f"state model {sm.fingerprint()} is not the one this file was stripped with "
                          f"({sp['state_fingerprint']})")
         law = NL.load(model, law_path)
+        if auto and sp.get("tau") == "ctx":
+            sys.exit(f"{a.inp} was stripped with per-context cuts (--ctx-tau): pass --regen-law FILE")
         if auto:
             if sp.get("moments", "frames") != "frames":
                 sys.exit(f"{a.inp} was stripped with moments={sp['moments']}: --regen-law auto needs frame moments; "
@@ -135,7 +137,13 @@ def main():
                      "--match-strand-frames")
         if rl_path and regen_law.get("population") != "stripped":
             sys.exit(f"{rl_path} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
-        if rl_path and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (
+        if sp.get("tau") == "ctx":                    # per-context cuts: no law is fitted for the table itself
+            if rl_path and (int(regen_law["pad"]), int(regen_law["gap"])) != (int(sp["pad"]), int(sp["gap"])):
+                sys.exit(f"{rl_path} was fitted for pad/gap {regen_law['pad']}/{regen_law['gap']}, the strip used "
+                         f"{sp['pad']}/{sp['gap']}")
+            print(f"note: per-context strip regenerated with {rl_path} (fitted at tau {regen_law.get('tau')}); "
+                  "draws are conditioned on each context's own cut", file=sys.stderr)
+        elif rl_path and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (
                 float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
             sys.exit(f"{rl_path} was fitted for tau/pad/gap {regen_law['tau']}/{regen_law['pad']}/"
                      f"{regen_law['gap']}, the strip used {sp['tau']}/{sp['pad']}/{sp['gap']}")
@@ -183,7 +191,7 @@ def main():
                     if lookup is None:
                         sys.exit(f"{rec.query_name}: supplementary record in an unsorted/unindexed BAM")
                     prim = SR.find_primary(lookup, rec)
-                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=float(sp["tau"]),
+                st = SR.regenerate_record(rec, model, sampler, a.seed, primary=prim, law=law, tau=SR.strip_tau(sp),
                                          latent=latent, latent_mode=a.latent_mode,
                                          match_moments=a.match_strand_moments,
                                          match_frames=a.match_strand_frames, frame_rounds=a.frame_rounds, sm=sm)
