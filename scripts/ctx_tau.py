@@ -9,7 +9,8 @@ Juan, 2026-12-14: "maybe we need context specific tau?" -> "Yes, run it".
 
 Context = the 5-mer centred on the base, in the strand's read order (tested bases have no CG within +-A, so no
 5-mer holds a CG). For every context c and cut t on the grid T, F_c(t) = share of c's tested bases whose
-smallest p (of the four tests, deployed single-pass offset) is below t, in the library; F0_c(t) the same on
+smallest p (of the four tests; strand offset per --offset, default 'one' = v1.0.0 single pass, 'iter' =
+DECISIONS #18; library and null must use the same rule) is below t, in the library; F0_c(t) the same on
 held-out reads of the TRAINING library (HG01081 s4), which stands for "nothing there". No labels, no caller.
 Each step of the grid, (T[k-1], T[k]], has an excess share 1 - dF0/dF: the part of what that step would add
 that the training library does not explain. For a level lambda, context c's cut is the largest T[k] whose step
@@ -40,7 +41,7 @@ def ctx5(so, A):
     return ((c[:, 0] * 4 + c[:, 1]) * 4 + c[:, 2]) * 4 * 4 + c[:, 3] * 4 + c[:, 4]
 
 
-def strand_p(model, law, rec):
+def strand_p(model, law, rec, offset="one"):
     """[(name, p, tested, ctx5)] per strand with kinetics; p = 1 where untested."""
     out = []
     for name, ipd, pw, n, codes in SR._strands(rec):
@@ -50,6 +51,8 @@ def strand_p(model, law, rec):
             ipd, pw = ipd.astype(np.uint16), pw.astype(np.uint16)
         so = SR.strand_obs(model, codes, ipd, pw, n)
         tested = so["modelled"] & ~so["cg"] & ~so["censored"]
+        if offset == "iter":
+            SR.refine_offsets(model, law, so, tested)
         p = np.ones(ipd.size)
         t = np.flatnonzero(tested)
         if t.size:
@@ -73,7 +76,7 @@ def hist(a):
         if tot["records"] >= a.n:
             break
         tot["records"] += 1
-        for _, _, p, tested, c in strand_p(model, law, rec):
+        for _, _, p, tested, c in strand_p(model, law, rec, a.offset):
             tot["strands"] += 1
             c, p = c[tested], p[tested]
             ntest += np.bincount(c, minlength=NCTX)
@@ -82,22 +85,26 @@ def hist(a):
             np.add.at(h, (c, k), 1)
             below += np.cumsum(h, axis=1)[:, :T.size]
     b.close()
-    np.savez_compressed(a.out + ".npz", below=below, ntest=ntest, T=T)
+    np.savez_compressed(a.out + ".npz", below=below, ntest=ntest, T=T, offset=a.offset)
     S.write_json(dict(totals=tot, provenance=S.provenance(a.kin, dict(vars(a), release_dir=rel["_dir"],
                       release_manifest_sha256=rel["_sha256"], **M.model_provenance(model)))), a.out + ".json")
     print(json.dumps(tot))
 
 
 def agg(a):
-    acc, tot, parts = None, {}, []
+    acc, tot, parts, off = None, {}, [], "one"
     for path in open(a.manifest).read().split():
         j = json.load(open(path)); z = np.load(path[:-5] + ".npz")
         d = dict(below=z["below"], ntest=z["ntest"])
+        o = str(z["offset"]) if "offset" in z else "one"
+        if parts and o != off:
+            sys.exit(f"{path}: offset {o}, earlier parts {off}")
+        off = o
         acc = d if acc is None else {k: acc[k] + d[k] for k in d}
         for k, v in j["totals"].items():
             tot[k] = tot.get(k, 0) + v
         parts.append(dict(path=path, slurm_job_id=j["provenance"].get("slurm_job_id")))
-    np.savez_compressed(a.out + ".npz", T=T, **acc)
+    np.savez_compressed(a.out + ".npz", T=T, offset=off, **acc)
     S.write_json(dict(totals=tot, parts=parts), a.out + ".json")
     print(json.dumps(tot))
 
@@ -118,8 +125,11 @@ def cuts(lib, null, lam, floor):
 
 def tables(a):
     lib, null = np.load(a.lib), np.load(a.null)
+    off = {k: (str(z["offset"]) if "offset" in z else "one") for k, z in (("lib", lib), ("null", null))}
+    if off["lib"] != off["null"]:
+        sys.exit(f"library offset {off['lib']} != null offset {off['null']}: p-values are not comparable")
     out = dict(kind="ctx_tau_tables", lib=os.path.abspath(a.lib), null=os.path.abspath(a.null), T=T.tolist(),
-               min_step=MIN_STEP, tables={}, summary={})
+               min_step=MIN_STEP, offset=off["lib"], tables={}, summary={})
     for fl in FLOORS:
         for lam in LAMBDAS:
             name = f"lambda={lam:g} floor={fl:g}"
@@ -144,6 +154,8 @@ def main():
         return tables(ap.parse_args())
     ap.add_argument("--kin", required=True); ap.add_argument("--release", required=True)
     ap.add_argument("--skip", type=int, default=0); ap.add_argument("--n", type=int, required=True)
+    ap.add_argument("--offset", choices=SR.OFFSET_RULES, default="one",
+                    help="strand speed offset for the p-values: one (v1.0.0, default here) or iter (DECISIONS #18)")
     hist(ap.parse_args())
 
 

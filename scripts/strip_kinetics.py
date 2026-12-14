@@ -144,7 +144,7 @@ def main():
         tau = np.asarray(tj["tables"][a.ctx_tau_table], float)
         if tau.size != SR.NCTX5:
             sys.exit(f"{a.ctx_tau}: table has {tau.size} cuts, expected {SR.NCTX5}")
-        ctx_info = dict(name=a.ctx_tau_table, sha256=hashlib.sha256(open(a.ctx_tau, "rb").read()).hexdigest())
+        ctx_info = dict(name=a.ctx_tau_table, offset=tj.get("offset", "one"), sha256=hashlib.sha256(open(a.ctx_tau, "rb").read()).hexdigest())
     protect = None
     if a.protect_calls:
         try:
@@ -191,7 +191,7 @@ def main():
                            f"states={sm.S}"] if sm is not None else [])
                        + checksums)
         if ctx_info:
-            co += (f"\tctx_tau_table={ctx_info['name'].replace(' ', '_')}\tctx_tau_source_sha256={ctx_info['sha256']}"
+            co += (f"\tctx_tau_table={ctx_info['name'].replace(' ', '_')}\tctx_tau_table_offset={ctx_info['offset']}\tctx_tau_source_sha256={ctx_info['sha256']}"
                    f"\tctx_tau={SR.format_ctx_tau(tau)}")
         if protect:
             callers = [f"{g.get('PN', g.get('ID'))}:{g.get('VN', '?')}" for g in hdr.get("PG", [])
