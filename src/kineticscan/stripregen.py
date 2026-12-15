@@ -154,6 +154,11 @@ def format_ctx_tau(tau) -> str:
     return ",".join(f"{float(x):g}" for x in tau)
 
 
+def ctx_floor(sp: Dict) -> float:
+    """A per-context strip's floor: recorded as ctx_floor (DECISIONS #19), else the table's smallest cut."""
+    return float(sp["ctx_floor"]) if "ctx_floor" in sp else float(strip_tau(sp).min())
+
+
 def strip_tau(sp: Dict):
     """The strip's cut from its @CO items: a float, or the per-context table (array of NCTX5) for tau=ctx."""
     if sp.get("tau") == "ctx":
@@ -241,7 +246,7 @@ def keep_mask(model, law, so: Dict, tau: float, pad: int, gap: int,
     flag = np.zeros(L, bool)
     if tested.any():
         t = np.flatnonzero(tested)
-        flag[t] = min_p(model, law, so, t) < tau_at(tau, so["ctx"][t], model.A)
+        flag[t] = min_p(model, law, so, t) < (tau if np.ndim(tau) == 0 else tau_at(tau, so["ctx"][t], model.A))
     if flag.any():
         # pad flagged positions by +-pad
         f = np.flatnonzero(flag)

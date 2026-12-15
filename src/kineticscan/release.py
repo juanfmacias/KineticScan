@@ -12,6 +12,8 @@ Now:
   differs from the recorded one (`check`);
 - a release (`freeze`) is a read-only directory holding those files and a MANIFEST.json with their checksums and
   the chemistry they were fitted on. A refit is a new release, never an edit.
+- a release may also hold per-context controls (role ctx_control, one per strand-offset rule; kineticscan.ctxtau,
+  DECISIONS #19), which the default strip needs; strip records the one it used by sha256 in the @CO line.
 Strips made before this module have no checksums; they regenerate as before and say so (`check` -> "not recorded").
 """
 from __future__ import annotations
@@ -99,6 +101,14 @@ def verify_release(m: Dict) -> None:
         raise ChecksumMismatch("release files differ from their manifest:\n  " + "\n  ".join(bad))
 
 
+def release_ctx_control(m: Dict, offset: str) -> Optional[str]:
+    """The release's per-context control for this offset rule, or None (releases before DECISIONS #19 have none)."""
+    for f in m["files"]:
+        if f["role"] == "ctx_control" and f.get("offset") == offset:
+            return os.path.join(m["_dir"], f["name"])
+    return None
+
+
 def _manifest_file(m: Dict, role: str, sha: Optional[str], name: Optional[str]) -> Optional[str]:
     for f in m["files"]:
         if f["role"] == role and ((sha and f["sha256"] == sha) or (not sha and name and f["name"] == name)):
@@ -106,8 +116,10 @@ def _manifest_file(m: Dict, role: str, sha: Optional[str], name: Optional[str]) 
     return None
 
 
-def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, commit: Dict) -> Dict:
-    """Copy model + laws into a new read-only release directory with a MANIFEST.json. Refuses an existing dir."""
+def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, commit: Dict,
+           ctx_controls: Optional[List[str]] = None) -> Dict:
+    """Copy model + laws (+ per-context controls) into a new read-only release directory with a MANIFEST.json.
+    Refuses an existing dir."""
     if os.path.exists(out_dir):
         raise FileExistsError(f"{out_dir} exists: a release is never edited; freeze a new directory")
     with open(model_prefix + ".json") as fh:
@@ -122,6 +134,18 @@ def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, comm
             raise ValueError(f"{nm} was fitted for model {law.get('model_fingerprint')}, not {fp}")
     if rl.get("population") != "stripped" or not rl.get("standardized"):
         raise ValueError(f"{regen_law} is not a regeneration law (population stripped, per-strand standardized)")
+    import numpy as np
+    from . import ctxtau as CT
+    controls = []
+    for c in ctx_controls or []:
+        cmeta = json.loads(str(np.load(c)["meta"]))                         # not `meta`: that is the model's
+        try:
+            CT.load_control(c, fp, sha256(strip_law), cmeta.get("offset"))
+        except CT.CtxTauError as e:                                           # a control for other files
+            raise ValueError(str(e))
+        controls.append((c, cmeta["offset"]))
+    if len({o for _, o in controls}) != len(controls):
+        raise ValueError("two per-context controls for the same offset rule")
     src = file_paths(model_prefix, strip_law, regen_law)
     os.makedirs(out_dir)
     files = []
@@ -135,6 +159,14 @@ def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, comm
         os.chmod(dst, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
         files.append(dict(role=role, name=name, bytes=os.path.getsize(dst), sha256=s1,
                           source=os.path.abspath(src[role])))
+    for c, off in controls:
+        dst = os.path.join(out_dir, os.path.basename(c))
+        shutil.copy2(c, dst)
+        if sha256(c) != sha256(dst):
+            raise ChecksumMismatch(f"copy of {c} differs from its source")
+        os.chmod(dst, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        files.append(dict(role="ctx_control", offset=off, name=os.path.basename(c), bytes=os.path.getsize(dst),
+                          sha256=sha256(dst), source=os.path.abspath(c)))
     prov = meta.get("provenance") or {}
     man = dict(kind="kineticscan-release", created=time.strftime("%Y-%m-%d %H:%M:%S"), files=files,
                model_fingerprint=fp, model_context=meta.get("context"), model_A=meta.get("A"),

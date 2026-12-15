@@ -102,7 +102,7 @@ def test_strip_records_rule_and_stores_judged_offsets(setup):
             n += 1
     assert n > 30
     one = str(setup["tmp"] / "stripped_one.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", one, "--model", str(setup["tmp"] / "model"),
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", one, "--model", str(setup["tmp"] / "model"),
          "--allow-model-mismatch", "--no-moments", "--one-pass-offset")
     with pysam.AlignmentFile(one) as b:
         assert SR.strip_params_from_header(b.header.to_dict())["offset"] == "one"

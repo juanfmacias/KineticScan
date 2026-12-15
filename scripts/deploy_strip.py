@@ -7,7 +7,9 @@ Usage (normally through `ks-deploy strip IN.bam OUTDIR`, which submits this as o
 1. Checks, before anything runs: frozen code release at a tag and unmodified, numpy/pysam/scipy at their pins,
    OUTDIR/IN.stripped.bam absent, the input readable, not already stripped and carrying kinetics, and exactly one
    model release whose training chemistry covers every input read group.
-2. strip_kinetics.py --release R --threads N   (defaults: tau 1e-3, pad 10, gap 0, cg-extra 2, frame moments)
+2. strip_kinetics.py --release R --threads N   (defaults: per-context cuts from the library with floor tau 1e-3
+   (DECISIONS #19; the release must hold a ctx_control), pad 10, gap 0, cg-extra 2, frame moments).
+   --keep-rule single: one cut tau everywhere (v1.0.0's rule; the only one a release without a control can run).
    --cg-extra E widens the real kinetics kept around every CpG: 2 (default) keeps C-11..C+12, 21 keeps C-30..C+31,
    which Jasmine's 5hmC needs to come back unchanged after regeneration (it costs about 1.4x the stripped size).
 3. verify_stripped.py --orig IN.bam --stripped OUT --release R
@@ -53,6 +55,8 @@ def main():
     ap.add_argument("--cg-extra", type=int, default=None,
                     help="positions kept per side past the CpG mask (strip default 2: C-11..C+12; "
                          "21: C-30..C+31, keeps Jasmine 5hmC through regeneration)")
+    ap.add_argument("--keep-rule", choices=("ctx", "single"), default="ctx",
+                    help="ctx (default): per-context cuts from this library (DECISIONS #19); single: one cut")
     ap.add_argument("--allow-dev", action="store_true", help="run from a development checkout (recorded)")
     a = ap.parse_args()
     t0 = time.time()
@@ -73,6 +77,9 @@ def main():
         rel = REL.load_manifest(a.release) if a.release else \
             D.select_release(rgs, D.find_releases(a.releases_root), a.releases_root)
         REL.verify_release(rel)
+        if a.keep_rule == "ctx" and REL.release_ctx_control(rel, "iter") is None:
+            raise D.DeployError(f"model release {rel['_dir']} holds no per-context control (made before "
+                                "DECISIONS #19): use a release that does, or --keep-rule single")
     except (D.DeployError, FileNotFoundError, REL.ChecksumMismatch) as e:
         print(f"deploy_strip: {e}", file=sys.stderr)
         print("SAFE TO DELETE ORIGINAL: no (nothing was run)")
@@ -85,6 +92,7 @@ def main():
                  "--release", rel["_dir"], "--threads", str(a.threads)]
     if a.cg_extra is not None:
         strip_cmd += ["--cg-extra", str(a.cg_extra)]
+    strip_cmd += ["--keep-rule", a.keep_rule]
     steps = [D.run_step("strip", strip_cmd)]
     verdict = None
     if steps[-1]["exit_code"] == 0:
@@ -108,7 +116,7 @@ def main():
                   why_not_safe=None if safe else ("development run" if not pre["release_run"] and verdict and
                                                    verdict["safe_to_delete_original"] else "a step or verify failed"),
                   verify=verdict, steps=steps, sizes=sizes, seconds=round(time.time() - t0, 1), threads=a.threads,
-                  cg_extra=strip_cg_extra(out),
+                  cg_extra=strip_cg_extra(out), keep_rule=a.keep_rule,
                   model_release=dict(dir=rel["_dir"], manifest_sha256=rel["_sha256"],
                                      model_fingerprint=rel.get("model_fingerprint")),
                   input_read_groups=rgs, input_programs=programs,

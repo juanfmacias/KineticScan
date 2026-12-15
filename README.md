@@ -160,9 +160,19 @@ ls laws/regen_*.npz > laws/regen_tiles.txt
 .venv/bin/python scripts/fit_nulllaw.py aggregate --model MODEL --manifest laws/regen_tiles.txt \
     --out laws/regen_check --law-out MODEL.nulllaw_wr.stripped_u.pad10gap0.json
 
-# 4. Freeze model and laws into a read-only release directory, with checksums
+# 4. Per-context control for the default keep rule (DECISIONS #19): p-value counts per context on 20,000
+#    held-out training reads (20 parts of 1,000, with the iterated offset), counted with a release holding the
+#    model and null distribution above (freeze one without the control first, or pass the files to a scratch one)
+sbatch --array=1-20 scripts/ctx_tau.array.sbatch TRAINING.bam RELEASE_NO_CONTROL 12000 1000 ctl iter
+ls ctl/part_*.json > ctl/manifest.txt
+.venv/bin/python scripts/ctx_tau.py agg --manifest ctl/manifest.txt --out ctl/all
+.venv/bin/python scripts/ctx_tau.py control --agg ctl/all --release RELEASE_NO_CONTROL \
+    --out MODEL.nulllaw_wr.ctxcontrol.iter.npz
+
+# 5. Freeze model, laws and control into a read-only release directory, with checksums
 .venv/bin/python scripts/freeze_release.py --model MODEL --strip-law MODEL.nulllaw_wr.json \
-    --regen-law MODEL.nulllaw_wr.stripped_u.pad10gap0.json --out RELEASE_DIR
+    --regen-law MODEL.nulllaw_wr.stripped_u.pad10gap0.json --ctx-control MODEL.nulllaw_wr.ctxcontrol.iter.npz \
+    --out RELEASE_DIR
 ```
 
 Notes:
@@ -178,8 +188,9 @@ Notes:
 ### Strip, verify, regenerate
 
 ```bash
-# strip (defaults: tau 1e-3, 10-base padding, CpG margin)
+# strip (defaults: per-context cuts from this library, never below tau 1e-3; 10-base padding; CpG margin)
 .venv/bin/python scripts/strip_kinetics.py --in IN.bam --out STRIPPED.bam --release RELEASE_DIR --threads 8
+# --keep-rule single: one cut tau 1e-3 everywhere (v1.0.0's rule)
 
 # check the stripped file against the original: every kept value, every non-kinetics field, and a sample
 # of records regenerated. Exits 0 with "safe_to_delete_original: true" only if everything matches.

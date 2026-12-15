@@ -4,6 +4,17 @@
   strip_kinetics.py --in HIFI.bam --out STRIPPED.bam --model PREFIX [--nulllaw PREFIX.nulllaw.json]
                     [--tau 1e-3 --pad 10 --gap 0 --min-passes 3 --cg-extra 2]
 
+  Keep rule (DECISIONS #19). Default --keep-rule ctx: one cut per centred 5-mer of the tested base, from the
+  library itself (kineticscan.ctxtau). Pass 1 counts the p-values of a sample of the input's primary records
+  (--ctx-sample, default 20,000) per context and compares them with the same counts on the training library (the
+  control: --ctx-control, else the release's, else <null stem>.ctxcontrol.<offset>.npz beside the null
+  distribution). A context whose library p-values show an excess over the control at level --ctx-lambda (default
+  0.35) is loosened up to the cut where that excess ends; every other context keeps --tau, which is the floor. On
+  an ordinary library almost nothing is loosened and the strip is the single-cut strip; on Fiber-seq the m6A
+  contexts loosen and m6A survives regeneration. Pass 2 strips with those cuts. The cuts and everything that made
+  them go into the @CO line (tau=ctx, keep=ctx, ctx_* items) and STRIPPED.bam.ctx_tau.json.
+  --keep-rule single: the one cut --tau everywhere (v1.0.0's rule). State-model strips are always single.
+
   [--state-model PREFIX [--protect-cg]]  (kineticscan.statemodel) the all-context state model: each value
   is judged against the states its neighbours support, with no CG mask, and a posterior state path is stored in
   Xk/Xl. --protect-cg keeps the CG mask and --cg-extra on top. Records are processed in chunks so the
@@ -15,10 +26,8 @@
   A+a/T-a at 224: about 10-20 points of the original BAM, ELN 10e) and the strip depends on that caller's
   version, recorded in the @CO line. Kept-BED export refuses these strips.
 
-  [--ctx-tau TABLES.json --ctx-tau-table NAME]  experimental, off by default: one cut per centred 5-mer instead
-  of --tau, from a table set on the library's own p-values (scripts/ctx_tau.py; ELN 10e). The 1024 cuts are
-  written into the @CO line (tau=ctx, ctx_tau=...), so the stripped file stays self-contained; regeneration needs
-  an explicit --regen-law. Kept-BED export refuses these strips.
+  [--ctx-tau TABLES.json --ctx-tau-table NAME]  analyses only: per-context cuts from a precomputed table set
+  (scripts/ctx_tau.py tables) instead of computing them from this input (keep=table in the @CO line).
 
   [--release DIR]  take the model, strip law and F5 law (the per-strand standardized regeneration law) from a
   frozen release (freeze_release.py) instead of --model/--nulllaw; the release's files are checked against its MANIFEST first.
@@ -40,7 +49,7 @@ import pysam
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, statemodel as SM  # noqa: E402
-from kineticscan import shard as SH, release as REL  # noqa: E402
+from kineticscan import shard as SH, release as REL, ctxtau as CT  # noqa: E402
 
 CHUNK = 128                                         # records per state-decoding chunk
 
@@ -101,8 +110,18 @@ def main():
     ap.add_argument("--protect-calls", default=None, metavar="SPEC",
                     help="opt-in: also keep 1 base before to 5 after every MM/ML call at or above its cut, "
                          "e.g. A+a:224,T-a:224 (default off)")
+    ap.add_argument("--keep-rule", choices=("ctx", "single"), default=None,
+                    help="ctx (default): per-context cuts from this library, never below --tau (DECISIONS #19); "
+                         "single: --tau everywhere (v1.0.0). State-model strips are single")
+    ap.add_argument("--ctx-control", default=None, metavar="CONTROL.npz",
+                    help="control counts from the training library (default: the release's, else beside the null "
+                         "distribution as <stem>.ctxcontrol.<offset>.npz)")
+    ap.add_argument("--ctx-lambda", type=float, default=CT.DEFAULT_LAMBDA,
+                    help=f"excess level that loosens a context (default {CT.DEFAULT_LAMBDA})")
+    ap.add_argument("--ctx-sample", type=int, default=CT.DEFAULT_SAMPLE,
+                    help=f"primary records counted in pass 1 (default {CT.DEFAULT_SAMPLE})")
     ap.add_argument("--ctx-tau", default=None, metavar="TABLES.json",
-                    help="experimental: per-context cuts (ctx_tau.py tables) instead of --tau")
+                    help="analyses: per-context cuts from a precomputed table set (ctx_tau.py tables)")
     ap.add_argument("--ctx-tau-table", default=None, metavar="NAME", help="which table in --ctx-tau")
     ap.add_argument("--threads", type=int, default=1,
                     help="worker processes; records are split into contiguous shards and the output is the same")
@@ -134,6 +153,8 @@ def main():
     tau = a.tau
     ctx_info = None
     if a.ctx_tau:
+        if a.keep_rule:
+            sys.exit("--ctx-tau gives its own cuts; do not also pass --keep-rule")
         if a.state_model:
             sys.exit("--ctx-tau does not work with --state-model")
         import hashlib
@@ -144,7 +165,13 @@ def main():
         tau = np.asarray(tj["tables"][a.ctx_tau_table], float)
         if tau.size != SR.NCTX5:
             sys.exit(f"{a.ctx_tau}: table has {tau.size} cuts, expected {SR.NCTX5}")
-        ctx_info = dict(name=a.ctx_tau_table, offset=tj.get("offset", "one"), sha256=hashlib.sha256(open(a.ctx_tau, "rb").read()).hexdigest())
+        ctx_info = dict(keep="table", name=a.ctx_tau_table, offset=tj.get("offset", "one"),
+                        sha256=hashlib.sha256(open(a.ctx_tau, "rb").read()).hexdigest())
+    keep_rule = "table" if a.ctx_tau else (a.keep_rule or ("single" if a.state_model else "ctx"))
+    if keep_rule == "ctx" and a.state_model:
+        sys.exit("--keep-rule ctx does not work with --state-model (use --keep-rule single)")
+    if keep_rule == "ctx" and not 0 < a.ctx_lambda <= 1:
+        sys.exit("--ctx-lambda must be in (0, 1]")
     protect = None
     if a.protect_calls:
         try:
@@ -159,6 +186,34 @@ def main():
                  f"not {model.fingerprint}")
     law_path = a.nulllaw or a.model + ".nulllaw.json"
     law = NL.load(model, law_path)
+    t_ctx = time.time()
+    if keep_rule == "ctx":
+        # pass 1 (kineticscan.ctxtau): this library's per-context p-value counts against the training control
+        off_rule = "one" if a.one_pass_offset else "iter"
+        cpath = a.ctx_control or (REL.release_ctx_control(release, off_rule) if release is not None else None) \
+            or CT.control_beside(law_path, off_rule)
+        if not os.path.exists(cpath):
+            sys.exit(f"--keep-rule ctx needs a control for offset rule {off_rule}: {cpath} does not exist "
+                     "(ctx_tau.py control; or --ctx-control FILE, or --keep-rule single for one cut everywhere)")
+        try:
+            control = CT.load_control(cpath, model.fingerprint, REL.sha256(law_path), off_rule)
+        except CT.CtxTauError as e:
+            sys.exit(str(e))
+        lib = CT.library_counts(a.inp, model, law, off_rule, a.ctx_sample, a.threads)
+        if lib["records"] == 0:
+            sys.exit(f"{a.inp}: no primary records to count for the per-context cuts")
+        tau = CT.cuts(lib, control, a.ctx_lambda, a.tau)
+        ctx_info = dict(keep="ctx", offset=off_rule, lam=a.ctx_lambda, floor=a.tau, sample=lib["sample"],
+                        records=lib["records"], control=control["path"], control_sha256=control["sha256"],
+                        loosened=int((tau > a.tau).sum()))
+        S.write_json(dict(kind="kineticscan-ctx-tau", **{k: v for k, v in ctx_info.items()}, min_step=CT.MIN_STEP,
+                          T=CT.T.tolist(), control_meta=control["meta"], tau=tau.tolist(),
+                          library=dict(strands=lib["strands"], ntest=lib["ntest"].tolist(),
+                                       below=lib["below"].tolist()),
+                          seconds=round(time.time() - t_ctx, 1)), a.out + ".ctx_tau.json")
+        print(f"per-context cuts: {ctx_info['loosened']} of {CT.NCTX} contexts above the floor {a.tau:g} "
+              f"({lib['records']} records, {lib['sample']})", file=sys.stderr)
+    t_ctx = round(time.time() - t_ctx, 1)
     # pin the F5 law regeneration will use, and the sha256 of every file it opens
     regen_law_path = rel_regen_law if release is not None else REL.find_f5_law(law_path, a.pad, a.gap)
     if sm is not None:
@@ -190,9 +245,17 @@ def main():
                        + ([f"state_model={os.path.abspath(a.state_model)}", f"state_fingerprint={sm.fingerprint()}",
                            f"states={sm.S}"] if sm is not None else [])
                        + checksums)
-        if ctx_info:
-            co += (f"\tctx_tau_table={ctx_info['name'].replace(' ', '_')}\tctx_tau_table_offset={ctx_info['offset']}\tctx_tau_source_sha256={ctx_info['sha256']}"
+        if ctx_info and ctx_info["keep"] == "table":
+            co += (f"\tkeep=table\tctx_floor={float(min(tau)):g}"
+                   f"\tctx_tau_table={ctx_info['name'].replace(' ', '_')}\tctx_tau_table_offset={ctx_info['offset']}"
+                   f"\tctx_tau_source_sha256={ctx_info['sha256']}\tctx_tau={SR.format_ctx_tau(tau)}")
+        elif ctx_info:
+            co += (f"\tkeep=ctx\tctx_floor={ctx_info['floor']:g}\tctx_lambda={ctx_info['lam']:g}"
+                   f"\tctx_min_step={CT.MIN_STEP}\tctx_sample_records={ctx_info['records']}"
+                   f"\tctx_control={ctx_info['control']}\tctx_control_sha256={ctx_info['control_sha256']}"
                    f"\tctx_tau={SR.format_ctx_tau(tau)}")
+        else:
+            co += "\tkeep=single"
         if protect:
             callers = [f"{g.get('PN', g.get('ID'))}:{g.get('VN', '?')}" for g in hdr.get("PG", [])
                        if any(x in str(g.get("PN") or g.get("ID", "")).lower()
@@ -258,10 +321,10 @@ def main():
         counts, run = SH.run(a.inp, a.out, strip_range, a.threads, CHUNK if sm is not None else 1)
         tot = SH.add_counts(counts)
         tot.update(threads=run["threads"], shards=run["shards"])
-        timing = dict(setup_s=round(t_run - t0, 1), **run["timing"])
+        timing = dict(setup_s=round(t_run - t0, 1), ctx_counts_s=t_ctx, **run["timing"])
     else:
         tot = strip_range(None, None, a.out)
-        timing = dict(setup_s=round(t_run - t0, 1), records_s=round(time.time() - t_run, 1))
+        timing = dict(setup_s=round(t_run - t0, 1), ctx_counts_s=t_ctx, records_s=round(time.time() - t_run, 1))
     t_idx = time.time()
     if sorted_:
         pysam.index(a.out)
@@ -277,6 +340,9 @@ def main():
     tot["seconds"] = round(time.time() - t0, 1)
     tot["timing"] = timing                     # wall seconds per phase
     tot["ds_removed"] = removed
+    tot["keep_rule"] = keep_rule
+    if ctx_info and ctx_info["keep"] == "ctx":
+        tot["ctx"] = {k: ctx_info[k] for k in ("lam", "floor", "records", "sample", "loosened", "control")}
     S.write_json(dict(stats=tot, provenance=prov), a.out + ".strip.json")
     print(json.dumps(tot, indent=1, default=str))
 

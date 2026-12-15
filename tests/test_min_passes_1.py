@@ -70,7 +70,7 @@ def test_strip_tests_low_pass_strands_with_a_one_pass_model(onepass, tmp_path):
     NL.save(law, m, onepass["prefix"] + ".nulllaw.json", {})
     assert len(law["channels"]["ipd"]["slow"]["by_pass"]) == 13
     st = str(tmp_path / "s.bam"); rg = str(tmp_path / "r.bam")
-    for script, args in (("strip_kinetics.py", ["--in", onepass["bam"], "--out", st, "--model", onepass["prefix"],
+    for script, args in (("strip_kinetics.py", ["--keep-rule", "single", "--in", onepass["bam"], "--out", st, "--model", onepass["prefix"],
                                                 "--allow-model-mismatch"]),
                          ("regenerate_kinetics.py", ["--in", st, "--out", rg, "--seed", "0", "--regen-law", "strip"])):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", script), *args], capture_output=True, text=True)

@@ -90,8 +90,8 @@ def test_strip_with_protect(setup, tmp_path):
             o.write(rec)
     plain, prot = str(tmp_path / "plain.bam"), str(tmp_path / "prot.bam")
     common = ["--model", str(setup["tmp"] / "model"), "--allow-model-mismatch", "--no-moments"]
-    _run("strip_kinetics.py", "--in", src, "--out", plain, *common)
-    _run("strip_kinetics.py", "--in", src, "--out", prot, *common, "--protect-calls", "A+a:224,T-a:224")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", src, "--out", plain, *common)
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", src, "--out", prot, *common, "--protect-calls", "A+a:224,T-a:224")
     with pysam.AlignmentFile(plain) as b:
         assert "protect" not in SR.strip_params_from_header(b.header.to_dict())
     with pysam.AlignmentFile(prot) as b:

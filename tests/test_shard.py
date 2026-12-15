@@ -39,7 +39,7 @@ def test_plan_covers_every_record_in_whole_chunks():
 
 def test_threaded_strip_equals_one_process(setup):  # noqa: F811
     st3 = str(setup["tmp"] / "stripped_t3.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st3, "--model", str(setup["tmp"] / "model"),
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st3, "--model", str(setup["tmp"] / "model"),
          "--allow-model-mismatch", "--no-moments", "--threads", "3")
     assert _lines(st3) == _lines(setup["stripped"])
     assert _stats(st3, ".strip.json") == _stats(setup["stripped"], ".strip.json")

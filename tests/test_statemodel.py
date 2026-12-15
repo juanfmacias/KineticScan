@@ -261,7 +261,7 @@ def test_T6_strip_and_regenerate_with_a_state_model(setup):
     sm.meta = dict(site_model=dict(model_fingerprint=model.fingerprint))
     pre = str(tmp / "statemodel"); sm.save(pre)
     st = str(tmp / "stripped_state.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
          "--no-moments", "--state-model", pre)
     outs = {}
     for name, seed in (("a", 0), ("b", 0), ("c", 1)):
@@ -299,7 +299,7 @@ def test_T6_default_recipe_with_states_f5_law_and_frame_matching(setup):
         pytest.skip("needs test_T6_strip_and_regenerate_with_a_state_model first (same module)")
     law = model.prefix + ".nulllaw.json"
     st = str(tmp / "stripped_state_mom.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
          "--state-model", pre)
     tile = str(tmp / "f5state_chunk.npz")
     _run("fit_nulllaw.py", "reads", "--bam", setup["bam0"], "--model", model.prefix, "--max-records", "0",
@@ -340,7 +340,7 @@ def test_T6_protected_strip_stats_add_up(setup):
     if not os.path.exists(pre + ".json"):
         pytest.skip("needs test_T6_strip_and_regenerate_with_a_state_model first (same module)")
     st = str(tmp / "stripped_state_protect.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model.prefix, "--allow-model-mismatch",
          "--no-moments", "--state-model", pre, "--protect-cg")
     s = json.load(open(st + ".strip.json"))["stats"]
     parts = sum(s[k] for k in ("why_low_pass", "why_unmodelled", "why_cg", "why_capped", "kept_by_flag",

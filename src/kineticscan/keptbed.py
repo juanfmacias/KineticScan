@@ -68,8 +68,6 @@ def strip_settings(hdr: Dict) -> Dict:
         raise KeptBedError(f"stripped-file format {p.get('format')} is not {SR.FORMAT}")
     if "state_model" in p:
         raise KeptBedError("strips made with a state model are not supported (their keep rule differs)")
-    if p.get("tau") == "ctx":
-        raise KeptBedError("strips made with --ctx-tau (per-context cuts) are not supported yet")
     if "protect" in p:
         raise KeptBedError("strips made with --protect-calls are not supported (their kept set also follows the "
                            "caller's MM/ML tags)")
@@ -78,7 +76,7 @@ def strip_settings(hdr: Dict) -> Dict:
         raise KeptBedError(f"unsupported mask '{mask}' (expected cg_within_+-A)")
     return dict(A=int(mask.rsplit("-", 1)[1]), min_passes=int(p["min_passes"]), cg_extra=int(p.get("cg_extra", 0)),
                 zero_untested=p.get("zero", "tested") == "untested",       # absent before DECISIONS #17
-                pad=int(p["pad"]), gap=int(p["gap"]), tau=float(p["tau"]), raw=p, format=1, labels=LABELS)
+                pad=int(p["pad"]), gap=int(p["gap"]), tau=SR.strip_tau(p), raw=p, format=1, labels=LABELS)
 
 
 _FLAG_CACHE: Dict = {}
@@ -123,7 +121,10 @@ def strand_flags(model, law, codes: np.ndarray, k: np.ndarray, ipd: np.ndarray, 
         P[:, tk] = np.vstack([NL.ipd_slow_p(model, law, ctx[t], z, n), NL.p_value(law, "ipd", "fast", z, nb),
                               NL.p_value(law, "pw", "slow", zp, nb), NL.p_value(law, "pw", "fast", zp, nb)])
         Z[0, tk] = z; Z[1, tk] = zp
-    flag = tk & (P.min(axis=0) < st["tau"])
+    cut = np.zeros(k.size)
+    if t.size:
+        cut[tk] = SR.tau_at(st["tau"], ctx[t], st["A"])      # one cut, or the per-context table (DECISIONS #19)
+    flag = tk & (P.min(axis=0) < cut)
     fm = np.zeros(L, bool)
     fm[k[flag]] = True
     keep = SR._close_gaps(~tested | SR.dilate(fm, st["pad"]), st["gap"])
@@ -289,8 +290,9 @@ def header_lines(inp: str, hdr: Dict, st: Dict, prov: Dict, argv: List[str]) -> 
     if st["format"] == 2:
         out.append("#flag_model\tmodel=%s\tnulllaw=%s\tchecksums=%s" % (st["model_prefix"], st["law_path"],
                                                                          st["checksums"]))
-        out.append("#labels\tL=low-pass strand\tU=unmodelled\tC=CpG window (+-%d)\tX=capped\tF=flagged (p < %g)"
-                   "\tM=CpG margin (+%d)\tP=padding around a flag or closed gap" % (st["A"], st["tau"], st["cg_extra"])
+        cut = ("%g" % st["tau"]) if np.ndim(st["tau"]) == 0 else "the per-context cut in the @CO ctx_tau item"
+        out.append("#labels\tL=low-pass strand\tU=unmodelled\tC=CpG window (+-%d)\tX=capped\tF=flagged (p < %s)"
+                   "\tM=CpG margin (+%d)\tP=padding around a flag or closed gap" % (st["A"], cut, st["cg_extra"])
                    + ("\tZ=zero-filled (IPD = PW = 0, untested)" if st.get("zero_untested") else ""))
         out.append("#flags\toffset:test:p:z per F base\toffset=0-based in the row\ttest=IS IPD slow, IF IPD fast, "
                    "PS PW slow, PF PW fast (smallest p)\tz=of that measure")

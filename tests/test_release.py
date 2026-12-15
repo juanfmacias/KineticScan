@@ -66,7 +66,7 @@ def rel(setup, tmp_path_factory):
     _run("fit_nulllaw.py", "aggregate", "--model", prefix, "--manifest", str(tmp / "u.txt"), "--out",
          str(tmp / "u.chk"), "--law-out", f5)
     st = str(tmp / "stripped.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", prefix, "--nulllaw", law,
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", prefix, "--nulllaw", law,
          "--allow-model-mismatch")
     return dict(tmp=tmp, prefix=prefix, law=law, f5=f5, stripped=st)
 
@@ -121,7 +121,7 @@ def test_regeneration_refuses_changed_files(setup, rel, tmp_path):
     prefix = _copy_model(setup, str(tmp_path / "m"))
     shutil.copy(rel["f5"], prefix + ".nulllaw.stripped_u.pad10gap0.json")
     st = str(tmp_path / "s.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", prefix, "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", prefix, "--allow-model-mismatch")
     _run("regenerate_kinetics.py", "--in", st, "--out", str(tmp_path / "ok.bam"))
     # a changed .npz under an unchanged .json: the model fingerprint cannot see it, the checksum does
     z = dict(np.load(prefix + ".npz"))
@@ -149,7 +149,7 @@ def test_release_regenerates_identically_after_the_paths_are_gone(setup, rel, tm
     prefix = _copy_model(setup, str(tmp_path / "m"))
     shutil.copy(rel["f5"], prefix + ".nulllaw.stripped_u.pad10gap0.json")
     st = str(tmp_path / "s.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", prefix, "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", prefix, "--allow-model-mismatch")
     a = str(tmp_path / "a.bam")
     _run("regenerate_kinetics.py", "--in", st, "--out", a)
     R = str(tmp_path / "release")
@@ -171,7 +171,7 @@ def test_release_regenerates_identically_after_the_paths_are_gone(setup, rel, tm
     assert r.returncode == 0, r.stdout[-2000:]
     # a strip made from the release records it, and regenerates without --release
     st2 = str(tmp_path / "s2.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st2, "--release", R, "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st2, "--release", R, "--allow-model-mismatch")
     sp2 = _sp(st2)
     assert sp2["release"] == os.path.abspath(R) and sp2["regen_law"].startswith(os.path.abspath(R))
     assert [_key(x) for x in _recs(st2)] == [_key(y) for y in _recs(st)]
@@ -277,7 +277,7 @@ def test_pacbio_read_group_fields_survive_strip_and_regeneration(setup, rel, tmp
             u.set_tag("RG", "rg1")
             o.write(u)
     st, rg_out = str(tmp_path / "pb.stripped.bam"), str(tmp_path / "pb.regen.bam")
-    _run("strip_kinetics.py", "--in", path, "--out", st, "--model", rel["prefix"], "--nulllaw", rel["law"],
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", path, "--out", st, "--model", rel["prefix"], "--nulllaw", rel["law"],
          "--allow-model-mismatch")
     _run("regenerate_kinetics.py", "--in", st, "--out", rg_out)
 

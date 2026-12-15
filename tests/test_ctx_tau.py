@@ -2,15 +2,14 @@
 
 Checks: a table with the same cut in every context strips and regenerates exactly as --tau with that cut; the 1024
 cuts travel in the @CO line and come back through strip_tau; loosening one context adds kept bases only where that
-context sits; the kept-BED export refuses these strips; regeneration refuses --regen-law auto for them."""
+context sits; the kept-BED export reads these strips (DECISIONS #19); an explicit-table strip records keep=table
+and its floor."""
 import json
 import os
-import subprocess
 import sys
 
 import numpy as np
 import pysam
-import pytest
 
 HERE = os.path.dirname(__file__)
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -54,7 +53,7 @@ def test_flat_table_equals_plain_tau_and_one_context_only_adds(setup, tmp_path):
     loose = flat.copy(); loose[1023] = 0.05                     # TTTTT
     tj = _tables(str(tmp_path / "t.json"), flat=flat, loose=loose)
     plain, cflat, cloose = (str(tmp_path / f) for f in ("plain.bam", "flat.bam", "loose.bam"))
-    _run("strip_kinetics.py", *common, "--out", plain, "--tau", "1e-3")
+    _run("strip_kinetics.py", "--keep-rule", "single", *common, "--out", plain, "--tau", "1e-3")
     _run("strip_kinetics.py", *common, "--out", cflat, "--ctx-tau", tj, "--ctx-tau-table", "flat")
     _run("strip_kinetics.py", *common, "--out", cloose, "--ctx-tau", tj, "--ctx-tau-table", "loose")
     kp, kf, kl = _kept(plain), _kept(cflat), _kept(cloose)
@@ -62,8 +61,8 @@ def test_flat_table_equals_plain_tau_and_one_context_only_adds(setup, tmp_path):
     with pysam.AlignmentFile(cflat) as b:
         sp = SR.strip_params_from_header(b.header.to_dict())
         assert sp["tau"] == "ctx" and np.array_equal(SR.strip_tau(sp), flat)
-        with pytest.raises(KB.KeptBedError):
-            KB.strip_settings(b.header.to_dict())
+        assert sp["keep"] == "table" and SR.ctx_floor(sp) == 1e-3
+        assert np.array_equal(KB.strip_settings(b.header.to_dict())["tau"], flat)
     extra = 0
     recs = {r.query_name: r for r in _recs(setup["bam"]) if not (r.is_supplementary or r.is_secondary)}
     for q in kp:
@@ -76,10 +75,7 @@ def test_flat_table_equals_plain_tau_and_one_context_only_adds(setup, tmp_path):
                 assert not (add & ~tt).any()                          # pad 0: only at TTTTT bases
                 extra += int(add.sum())
     assert extra > 0
-    # regeneration: auto refused; with an explicit law the flat table regenerates exactly as the plain strip
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in", cflat,
-                        "--out", str(tmp_path / "x.bam"), "--seed", "3"], capture_output=True, text=True)
-    assert r.returncode != 0 and "--ctx-tau" in r.stderr
+    # regeneration: the flat table regenerates exactly as the plain strip
     g1, g2 = str(tmp_path / "g_plain.bam"), str(tmp_path / "g_flat.bam")
     _run("regenerate_kinetics.py", "--in", plain, "--out", g1, "--seed", "3", "--regen-law", "strip")
     _run("regenerate_kinetics.py", "--in", cflat, "--out", g2, "--seed", "3", "--regen-law", "strip")

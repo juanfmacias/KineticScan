@@ -69,10 +69,20 @@ def mrel(setup, rel, tmp_path_factory):
     for s, d in ((rel["law"], pre + ".nulllaw.json"), (rel["f5"], pre + ".nulllaw.stripped_u.pad10gap0.json")):
         law = json.load(open(s)); law["model_fingerprint"] = fp
         json.dump(law, open(d, "w"))
+    # the per-context control (DECISIONS #19): the library's own counts, so the default loosens nothing here
+    from kineticscan import ctxtau as CT, nulllaw as NL
+    model = M.ExpectedModel(pre, molpause=False)
+    ctl = CT.control_beside(pre + ".nulllaw.json", "iter")
+    CT.write_control(CT.library_counts(setup["bam"], model, NL.load(model, pre + ".nulllaw.json"), "iter"), ctl,
+                     model.fingerprint, REL.sha256(pre + ".nulllaw.json"), "iter", dict(test=True))
     root = str(tmp / "releases"); os.makedirs(root)
     R = os.path.join(root, "synthetic_release")
-    REL.freeze(pre, pre + ".nulllaw.json", pre + ".nulllaw.stripped_u.pad10gap0.json", R, {"commit": "test"})
-    return dict(root=root, R=R, tmp=tmp)
+    REL.freeze(pre, pre + ".nulllaw.json", pre + ".nulllaw.stripped_u.pad10gap0.json", R, {"commit": "test"},
+               ctx_controls=[ctl])
+    old_root = str(tmp / "releases_v1"); os.makedirs(old_root)   # a release made before DECISIONS #19
+    REL.freeze(pre, pre + ".nulllaw.json", pre + ".nulllaw.stripped_u.pad10gap0.json",
+               os.path.join(old_root, "no_control"), {"commit": "test"})
+    return dict(root=root, R=R, tmp=tmp, old_root=old_root)
 
 
 def _deploy(code, *args):
@@ -174,6 +184,7 @@ def test_deploy_strip_is_a_verified_release_run(setup, code, mrel, deployed, tmp
     # the same records as strip_kinetics.py --release from this checkout
     direct = str(tmp_path / "direct.bam")
     _run("strip_kinetics.py", "--in", setup["bam"], "--out", direct, "--release", mrel["R"], "--threads", "2")
+    assert sp["keep"] == "ctx" and sp["ctx_control"].startswith(mrel["R"])
     assert [_key(x) for x in _recs(direct)] == [_key(y) for y in _recs(deployed["stripped"])]
 
 
@@ -255,6 +266,8 @@ def test_wrappers_refuse(setup, code, mrel, deployed, tmp_path):
     empty = str(tmp_path / "noreleases"); os.makedirs(empty)
     r = _deploy(code, "strip", setup["bam"], str(tmp_path / "c"), "--releases-root", empty)
     assert r.returncode == 2 and "no model release" in r.stderr
+    r = _deploy(code, "strip", setup["bam"], str(tmp_path / "g"), "--releases-root", mrel["old_root"])
+    assert r.returncode == 2 and "holds no per-context control" in r.stderr and "--keep-rule single" in r.stderr
     r = _deploy(code, "regenerate", setup["bam"], str(tmp_path / "d"), "--releases-root", mrel["root"])
     assert r.returncode == 2 and "not a stripped file" in r.stderr
     ci = S.code_identity()                                  # this checkout: refused unless it is itself a release

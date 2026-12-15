@@ -111,8 +111,6 @@ def main():
                 sys.exit(f"state model {sm.fingerprint()} is not the one this file was stripped with "
                          f"({sp['state_fingerprint']})")
         law = NL.load(model, law_path)
-        if auto and sp.get("tau") == "ctx":
-            sys.exit(f"{a.inp} was stripped with per-context cuts (--ctx-tau): pass --regen-law FILE")
         if auto:
             if sp.get("moments", "frames") != "frames":
                 sys.exit(f"{a.inp} was stripped with moments={sp['moments']}: --regen-law auto needs frame moments; "
@@ -137,12 +135,15 @@ def main():
                      "--match-strand-frames")
         if rl_path and regen_law.get("population") != "stripped":
             sys.exit(f"{rl_path} is not a stripped-population law (fit_nulllaw.py reads --population stripped)")
-        if sp.get("tau") == "ctx":                    # per-context cuts: no law is fitted for the table itself
+        if sp.get("tau") == "ctx":                    # per-context cuts (DECISIONS #19)
             if rl_path and (int(regen_law["pad"]), int(regen_law["gap"])) != (int(sp["pad"]), int(sp["gap"])):
                 sys.exit(f"{rl_path} was fitted for pad/gap {regen_law['pad']}/{regen_law['gap']}, the strip used "
                          f"{sp['pad']}/{sp['gap']}")
-            print(f"note: per-context strip regenerated with {rl_path} (fitted at tau {regen_law.get('tau')}); "
-                  "draws are conditioned on each context's own cut", file=sys.stderr)
+            # auto: the law fitted at the strip's floor (most contexts sit at it; draws are conditioned on each
+            # context's own cut). A strip whose floor no law was fitted for needs an explicit --regen-law.
+            if auto and float(regen_law["tau"]) != SR.ctx_floor(sp):
+                sys.exit(f"--regen-law auto: {rl_path} was fitted at tau {regen_law['tau']}, this per-context "
+                         f"strip's floor is {SR.ctx_floor(sp):g}; pass --regen-law FILE")
         elif rl_path and (float(regen_law["tau"]), int(regen_law["pad"]), int(regen_law["gap"])) != (
                 float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
             sys.exit(f"{rl_path} was fitted for tau/pad/gap {regen_law['tau']}/{regen_law['pad']}/"

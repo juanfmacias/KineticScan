@@ -418,7 +418,7 @@ def test_zero_filled_bases_are_z_and_the_rule_is_reproduced(setup, tmp_path):  #
     model = str(setup["tmp"] / "model")
     for mode, extra in (("untested", []), ("tested", ["--test-zero-fill"])):
         st = str(tmp_path / f"st_{mode}.bam")
-        _run("strip_kinetics.py", "--in", src, "--out", st, "--model", model, "--allow-model-mismatch",
+        _run("strip_kinetics.py", "--keep-rule", "single", "--in", src, "--out", st, "--model", model, "--allow-model-mismatch",
              "--no-moments", *extra)
         hdr = pysam.AlignmentFile(st).header.to_dict()
         assert SR.strip_params_from_header(hdr)["zero"] == mode

@@ -4,6 +4,10 @@
   ctx_tau.py hist   --kin IN.bam --release DIR --skip N --n N --out OUT     (per-context p counts, one slice)
   ctx_tau.py agg    --manifest LIST --out OUT
   ctx_tau.py tables --lib LIB_AGG.npz --null NULL_AGG.npz --out TABLES      (writes TABLES.json)
+  ctx_tau.py control --agg TRAIN_AGG --release DIR --out CONTROL.npz         (the default strip's control file)
+
+The default strip (strip_kinetics.py --keep-rule ctx, DECISIONS #19) counts and cuts on the library's own reads
+itself (kineticscan.ctxtau); this script is for the analyses and for making the control from the training library.
 
 Juan, 2026-12-14: "maybe we need context specific tau?" -> "Yes, run it".
 
@@ -22,43 +26,13 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import importlib.util  # noqa: E402
 from kineticscan import sitectx as S, sitemodel as M, nulllaw as NL, stripregen as SR, release as REL  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location("m6a_concordance", os.path.join(HERE, "m6a_concordance.py"))
-MC = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(MC)
-PG = MC.PG
+from kineticscan import ctxtau as CT  # noqa: E402
 
-T = np.array([1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 3e-3, 5e-3, 7e-3, 1e-2, 1.5e-2, 2e-2, 3e-2, 5e-2, 7e-2, 1e-1, 2e-1])
-NCTX = 4 ** 5
-MIN_STEP = 50
+T, NCTX, MIN_STEP = CT.T, CT.NCTX, CT.MIN_STEP
 LAMBDAS = (0.2, 0.35, 0.5, 0.65, 0.8, 0.9)
 FLOORS = (1e-4, 1e-3)
-
-
-def ctx5(so, A):
-    c = so["ctx"][:, A - 2:A + 3].astype(np.int64)
-    return ((c[:, 0] * 4 + c[:, 1]) * 4 + c[:, 2]) * 4 * 4 + c[:, 3] * 4 + c[:, 4]
-
-
-def strand_p(model, law, rec, offset="one"):
-    """[(name, p, tested, ctx5)] per strand with kinetics; p = 1 where untested."""
-    out = []
-    for name, ipd, pw, n, codes in SR._strands(rec):
-        if ipd is None or n < 1:
-            continue
-        if ipd.dtype.itemsize != 1:
-            ipd, pw = ipd.astype(np.uint16), pw.astype(np.uint16)
-        so = SR.strand_obs(model, codes, ipd, pw, n)
-        tested = so["modelled"] & ~so["cg"] & ~so["censored"]
-        if offset == "iter":
-            SR.refine_offsets(model, law, so, tested)
-        p = np.ones(ipd.size)
-        t = np.flatnonzero(tested)
-        if t.size:
-            p[t] = PG.four_p(model, law, so, t).min(axis=0)
-        out.append((name, so, p, tested, ctx5(so, model.A)))
-    return out
 
 
 def hist(a):
@@ -66,26 +40,18 @@ def hist(a):
     rel = REL.load_manifest(a.release); REL.verify_release(rel)
     mpath, lpath, _ = REL.release_paths(rel)
     model = M.ExpectedModel(mpath, molpause=False); law = NL.load(model, lpath)
-    below = np.zeros((NCTX, T.size), np.int64); ntest = np.zeros(NCTX, np.int64)
-    tot = dict(records=0, strands=0)
+    acc = CT.empty_counts()
     b = pysam.AlignmentFile(a.kin, "rb", check_sq=False)
     it = (r for r in b.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary))
     for _ in range(a.skip):
         next(it)
     for rec in it:
-        if tot["records"] >= a.n:
+        if acc["records"] >= a.n:
             break
-        tot["records"] += 1
-        for _, _, p, tested, c in strand_p(model, law, rec, a.offset):
-            tot["strands"] += 1
-            c, p = c[tested], p[tested]
-            ntest += np.bincount(c, minlength=NCTX)
-            k = np.searchsorted(T, p, side="right")        # p < T[j] for every j >= k
-            h = np.zeros((NCTX, T.size + 1), np.int64)
-            np.add.at(h, (c, k), 1)
-            below += np.cumsum(h, axis=1)[:, :T.size]
+        CT.record_counts(model, law, rec, a.offset, acc)
     b.close()
-    np.savez_compressed(a.out + ".npz", below=below, ntest=ntest, T=T, offset=a.offset)
+    tot = dict(records=acc["records"], strands=acc["strands"])
+    np.savez_compressed(a.out + ".npz", below=acc["below"], ntest=acc["ntest"], T=T, offset=a.offset)
     S.write_json(dict(totals=tot, provenance=S.provenance(a.kin, dict(vars(a), release_dir=rel["_dir"],
                       release_manifest_sha256=rel["_sha256"], **M.model_provenance(model)))), a.out + ".json")
     print(json.dumps(tot))
@@ -110,17 +76,27 @@ def agg(a):
 
 
 def cuts(lib, null, lam, floor):
-    """Per-context cut (NCTX,) for one level and floor."""
-    n, n0 = np.maximum(lib["ntest"], 1)[:, None], np.maximum(null["ntest"], 1)[:, None]
-    F = lib["below"] / n; F0 = null["below"] / n0
-    dF = np.diff(np.concatenate([np.zeros((NCTX, 1)), F], axis=1), axis=1)
-    dF0 = np.diff(np.concatenate([np.zeros((NCTX, 1)), F0], axis=1), axis=1)
-    cnt = np.diff(np.concatenate([np.zeros((NCTX, 1)), lib["below"]], axis=1), axis=1)
-    ex = np.where(dF > 0, 1 - dF0 / np.where(dF > 0, dF, 1), -np.inf)
-    ok = (ex >= lam) & (cnt >= MIN_STEP)
-    k = np.where(ok.any(axis=1), T.size - 1 - np.argmax(ok[:, ::-1], axis=1), -1)
-    tau = np.where(k >= 0, T[np.maximum(k, 0)], 0.0)
-    return np.maximum(tau, floor)
+    return CT.cuts(lib, null, lam, floor)
+
+
+def control(a):
+    """An aggregated training-library histogram (agg) -> a control file for the default strip (DECISIONS #19):
+    tied to the release's model and null distribution, and to the offset rule the parts used."""
+    rel = REL.load_manifest(a.release); REL.verify_release(rel)
+    _, lpath, _ = REL.release_paths(rel)
+    j = json.load(open(a.agg + ".json")); z = np.load(a.agg + ".npz")
+    off = str(z["offset"]) if "offset" in z else "one"
+    pp = {}
+    for part in j["parts"]:
+        pp = json.load(open(part["path"]))["provenance"]["params"]
+        if pp.get("release_manifest_sha256") != rel["_sha256"]:
+            sys.exit(f"{part['path']} was counted with release {pp.get('release_dir')}, not {rel['_dir']}")
+    counts = dict(below=z["below"], ntest=z["ntest"], records=j["totals"]["records"], strands=j["totals"]["strands"])
+    src = dict(agg=os.path.abspath(a.agg), bam=pp.get("kin"), parts=len(j["parts"]),
+               release_dir=rel["_dir"], release_manifest_sha256=rel["_sha256"],
+               part_jobs=[p.get("slurm_job_id") for p in j["parts"]])
+    CT.write_control(counts, a.out, rel["model_fingerprint"], REL.sha256(lpath), off, src)
+    print(f"{a.out}: {counts['records']} records, offset {off}, model {rel['model_fingerprint']}")
 
 
 def tables(a):
@@ -145,8 +121,11 @@ def tables(a):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=("hist", "agg", "tables"))
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=("hist", "agg", "tables", "control"))
     ap.add_argument("--out", required=True)
+    if cmd == "control":
+        ap.add_argument("--agg", required=True, help="agg output prefix (AGG.npz + AGG.json)")
+        ap.add_argument("--release", required=True); return control(ap.parse_args())
     if cmd == "agg":
         ap.add_argument("--manifest", required=True); return agg(ap.parse_args())
     if cmd == "tables":

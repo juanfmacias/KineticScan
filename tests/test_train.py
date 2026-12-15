@@ -83,7 +83,7 @@ def test_release_is_frozen_and_usable(data, trained):
     man = REL.load_manifest(trained["out"])
     assert {f["role"] for f in man["files"]} >= {"model_json", "strip_law", "regen_law"}
     st = str(data["tmp"] / "st.bam")
-    _run("strip_kinetics.py", "--in", data["bam"], "--out", st, "--release", trained["out"], "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", data["bam"], "--out", st, "--release", trained["out"], "--allow-model-mismatch")
     _run("verify_stripped.py", "--orig", data["bam"], "--stripped", st, "--release", trained["out"],
          "--regen-records", "20")
 

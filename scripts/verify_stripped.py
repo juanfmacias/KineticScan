@@ -188,8 +188,8 @@ def regen_setup(sp, release, R):
             return None, checks
         law, rl = NL.load(model, law_path), NL.load(model, rl_path)
         if sp.get("tau") == "ctx":
-            if (int(rl["pad"]), int(rl["gap"])) != (int(sp["pad"]), int(sp["gap"])):
-                R.fail("files", "F5 law fitted for another pad/gap")
+            if (float(rl["tau"]), int(rl["pad"]), int(rl["gap"])) != (SR.ctx_floor(sp), int(sp["pad"]), int(sp["gap"])):
+                R.fail("files", "F5 law fitted for another floor/pad/gap")
                 return None, checks
         elif (float(rl["tau"]), int(rl["pad"]), int(rl["gap"])) != (float(sp["tau"]), int(sp["pad"]), int(sp["gap"])):
             R.fail("files", "F5 law fitted for another tau/pad/gap")

@@ -73,7 +73,7 @@ def setup(tmp_path_factory):
     law = NL.fit({k: v for k, v in acc.items() if k != "n_mol"}, half=None)
     NL.save(law, model, prefix + ".nulllaw.json", {})
     st = str(tmp / "stripped.bam")
-    _run("strip_kinetics.py", "--in", bam, "--out", st, "--model", prefix, "--allow-model-mismatch", "--no-moments")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", bam, "--out", st, "--model", prefix, "--allow-model-mismatch", "--no-moments")
     regen = {}
     for name, seed in (("s0", 0), ("s0b", 0), ("s1", 1)):
         regen[name] = str(tmp / f"regen_{name}.bam")
@@ -288,7 +288,7 @@ def test_orphan_supplementary_is_stripped_as_its_own_record(setup, tmp_path):
             o.write(r)
     pysam.index(path)
     st, rg = str(tmp_path / "orphan.stripped.bam"), str(tmp_path / "orphan.regen.bam")
-    _run("strip_kinetics.py", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"),
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"),
          "--allow-model-mismatch")
     js = json.load(open(st + ".strip.json"))["stats"]
     assert js["supplementary_kept_own"] == 1 and js["supplementary_dropped"] == 0
@@ -331,7 +331,7 @@ def test_unaligned_bam_round_trip(setup, tmp_path):
                 u.set_tag(t, r.get_tag(t))
             o.write(u)
     st, rg = str(tmp_path / "u.stripped.bam"), str(tmp_path / "u.regen.bam")
-    _run("strip_kinetics.py", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"), "--allow-model-mismatch")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", path, "--out", st, "--model", str(setup["tmp"] / "model"), "--allow-model-mismatch")
     _run("regenerate_kinetics.py", "--in", st, "--out", rg, "--seed", "0", "--regen-law", "strip")
     _run("transfer_check.py", "--bam", path, "--model", str(setup["tmp"] / "model"), "--out", str(tmp_path / "utc"),
          "--allow-model-mismatch")
@@ -461,7 +461,7 @@ def test_strip_moments_leave_the_strip_unchanged_and_match_z(setup, tmp_path):
     """z moments: --moments adds four floats per strand to Xm (mean and SD of z over the stripped positions) and
     changes nothing else in the strip."""
     st = str(tmp_path / "stripped_m.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
          "--allow-model-mismatch", "--moments", "--no-frame-moments")
     orig = _recs(setup["bam"])
     n_checked = 0
@@ -491,7 +491,7 @@ def test_regeneration_matches_strand_moments(setup, tmp_path):
     st = setup.get("stripped_moments")
     if st is None:
         st = str(tmp_path / "stripped_m.bam")
-        _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
+        _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
              "--allow-model-mismatch", "--moments")
     outs = []
     for tag in ("a", "b"):
@@ -617,7 +617,7 @@ def test_expectation_stratified_law_fits_and_regenerates(setup, tmp_path):
     st = setup.get("stripped_moments")
     if st is None:
         st = str(tmp_path / "stripped_m.bam")
-        _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+        _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
              "--moments")
     outs = []
     for tag in ("a", "b"):
@@ -661,10 +661,10 @@ def test_frame_moments_strip_and_regeneration(setup, tmp_path):
     f2 = setup.get("stripped_moments")
     if f2 is None:
         f2 = str(tmp_path / "stripped_m.bam")
-        _run("strip_kinetics.py", "--in", setup["bam"], "--out", f2, "--model", model, "--allow-model-mismatch",
+        _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", f2, "--model", model, "--allow-model-mismatch",
              "--moments", "--no-frame-moments")
     st = str(tmp_path / "stripped_f.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
          "--moments", "--frame-moments")
     n_checked = 0
     for o, a, b in zip(_recs(setup["bam"]), _recs(f2), _recs(st)):
@@ -724,7 +724,7 @@ def test_frame_rounds_correct_the_stored_moments(setup, tmp_path):
     (codec-rounded, redrawn) IPD and PW frames closer to the strip's frame moments, keeps kept values exactly, and
     reports rounds."""
     st = str(tmp_path / "stripped_f.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", str(setup["tmp"] / "model"),
          "--allow-model-mismatch", "--moments", "--frame-moments")
     outs = {}
     for name, extra in (("f4", []), ("r1", ["--frame-rounds", "1"]), ("r4", ["--frame-rounds", "4"])):
@@ -778,7 +778,7 @@ def test_standardized_strand_law(setup, tmp_path):
     L = json.load(open(law))
     assert L["standardized"] is True and "F5" in L["fit_population"]
     st = str(tmp_path / "stripped_f.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch",
          "--moments", "--frame-moments")
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "regenerate_kinetics.py"), "--in", st,
                         "--out", str(tmp_path / "y.bam"), "--regen-law", law], capture_output=True, text=True)
@@ -805,7 +805,7 @@ def test_cg_extra_widens_the_kept_set_only(setup, tmp_path):
     outs = {}
     for e in (0, 2):                                       # 2 is the default: no flag passed
         outs[e] = str(tmp_path / f"st_e{e}.bam")
-        _run("strip_kinetics.py", "--in", setup["bam"], "--out", outs[e], "--model", model, "--allow-model-mismatch",
+        _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", outs[e], "--model", model, "--allow-model-mismatch",
              "--moments", "--frame-moments", *(["--cg-extra", "0"] if e == 0 else []))
     st = {e: json.load(open(outs[e] + ".strip.json"))["stats"] for e in outs}
     assert st[2]["kept"] > st[0]["kept"] and st[2]["kept_by_cg_extra"] > 0 and st[0]["kept_by_cg_extra"] == 0
@@ -837,7 +837,7 @@ def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
     model = str(setup["tmp"] / "model")
     law = str(tmp_path / "law.json"); shutil.copy(model + ".nulllaw.json", law)
     st = str(tmp_path / "stripped_d.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--nulllaw", law,
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--nulllaw", law,
          "--allow-model-mismatch")
     with pysam.AlignmentFile(st, "rb", check_sq=False) as b:
         sp = SR.strip_params_from_header(b.header.to_dict())
@@ -867,7 +867,7 @@ def test_default_strip_and_regeneration_use_f5(setup, tmp_path):
             keep = SR.decode_intervals(np.asarray(s_.get_tag("Xf")), r_.query_length)
             assert list(np.asarray(r_.get_tag("fi"))[keep]) == list(s_.get_tag("Xi"))
     st0 = str(tmp_path / "stripped_n.bam")
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st0, "--model", model, "--nulllaw", law,
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st0, "--model", model, "--nulllaw", law,
          "--allow-model-mismatch", "--no-moments")
     r = subprocess.run(regen + ["--in", st0, "--out", str(tmp_path / "y.bam")], capture_output=True, text=True)
     assert r.returncode != 0 and "moments=none" in r.stderr and "--regen-law strip" in r.stderr
@@ -879,7 +879,7 @@ def test_cpgwin_accounting_matches_the_strip(setup, tmp_path):
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
     # this analysis reproduces the v1.0.0 single-pass offset
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset",
          "--gap", "50")                                         # the accounting was defined at gap 50
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "acc")
@@ -909,7 +909,7 @@ def test_padgap_sweep_reproduces_the_strip_and_measures_bytes(setup, tmp_path):
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
     # this analysis reproduces the v1.0.0 single-pass offset
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset",
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset",
          "--gap", "50")                                         # strip at gap 50 (pad 10 is the default)
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "pg")
@@ -934,7 +934,7 @@ def test_tau_sweep_reproduces_the_default_strip(setup, tmp_path):
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
     # this analysis reproduces the v1.0.0 single-pass offset
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset")
     stats = json.load(open(st + ".strip.json"))["stats"]
     out = str(tmp_path / "ts")
     _run("tau_sweep.py", "--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--out", out)
@@ -963,7 +963,7 @@ def test_entropy_coding_counts_the_strip_and_scores_held_out(setup, tmp_path):
     model = str(setup["tmp"] / "model")
     st = str(tmp_path / "st.bam")
     # this analysis reproduces the v1.0.0 single-pass offset
-    _run("strip_kinetics.py", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset")
+    _run("strip_kinetics.py", "--keep-rule", "single", "--in", setup["bam"], "--out", st, "--model", model, "--allow-model-mismatch", "--one-pass-offset")
     stats = json.load(open(st + ".strip.json"))["stats"]
     common = ("--bam", setup["bam"], "--model", model, "--nulllaw", model + ".nulllaw.json", "--gap", "0")
     out = str(tmp_path / "cnt")
