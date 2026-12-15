@@ -123,6 +123,10 @@ command does all of it:
 `--aligned` is pbmm2 output (without `--strip`, so the kinetics tags survive), sorted and indexed. The two laws
 are fitted on the first 300,000 primary records of `--reads` (default: `--aligned`), in tiles of 30,000 run in
 parallel. The next 30,000 records are a held-out calibration check, and the release is frozen only if it passes.
+Four chromosomes (`--control-chroms`, default chr9,chr12,chr16,chr20, about 15% of the genome) are held out of the
+model and of both laws; every read on them is counted into the per-context controls the default strip compares each
+library with (DECISIONS #20). The run refuses to start if any law or check record lies on them. `--control-chroms
+none` trains on everything and freezes no control (the release then runs only `--keep-rule single`).
 Intermediate files and a run record (every step's command, exit status and time) are kept in `RELEASE_DIR.work/`;
 `--resume` continues an interrupted run. On a SLURM cluster, `./ks-train` submits the same command as one job
 (`KS_CPUS`, default 16; `KS_MEM`, default 128G; `KS_PARTITION`, `KS_CONSTRAINT`). A whole SMRT cell takes several
@@ -135,9 +139,11 @@ chromosomes differently, which changes floating-point sums in their last bits.
 The command runs these steps, which can also be run by hand:
 
 ```bash
-# 1. Context model, from an aligned HiFi BAM (align with pbmm2 without --strip, so the kinetics tags survive)
+# 1. Context model, from an aligned HiFi BAM (align with pbmm2 without --strip, so the kinetics tags survive),
+#    on every chromosome except the held-out ones
 .venv/bin/python scripts/train_sitemodel.py --bam ALIGNED.bam --ref REF.fa --out-prefix MODEL \
-    --context read --min-passes 1
+    --context read --min-passes 1 \
+    --chroms chr1,chr2,chr3,chr4,chr5,chr6,chr7,chr8,chr10,chr11,chr13,chr14,chr15,chr17,chr18,chr19,chr21,chr22,chrX
 
 # 2. Strip law, from HiFi reads (unaligned or aligned). Histograms are collected in tiles of reads, then
 #    aggregated into the law. Tiles are independent: run them in parallel (e.g. one array job per tile).
@@ -160,19 +166,17 @@ ls laws/regen_*.npz > laws/regen_tiles.txt
 .venv/bin/python scripts/fit_nulllaw.py aggregate --model MODEL --manifest laws/regen_tiles.txt \
     --out laws/regen_check --law-out MODEL.nulllaw_wr.stripped_u.pad10gap0.json
 
-# 4. Per-context control for the default keep rule (DECISIONS #19): p-value counts per context on 20,000
-#    held-out training reads (20 parts of 1,000, with the iterated offset), counted with a release holding the
-#    model and null distribution above (freeze one without the control first, or pass the files to a scratch one)
-sbatch --array=1-20 scripts/ctx_tau.array.sbatch TRAINING.bam RELEASE_NO_CONTROL 12000 1000 ctl iter
-ls ctl/part_*.json > ctl/manifest.txt
-.venv/bin/python scripts/ctx_tau.py agg --manifest ctl/manifest.txt --out ctl/all
-.venv/bin/python scripts/ctx_tau.py control --agg ctl/all --release RELEASE_NO_CONTROL \
-    --out MODEL.nulllaw_wr.ctxcontrol.iter.npz
+# 4. Per-context controls for the default keep rule (DECISIONS #19, #20): p-value counts per context on every
+#    read of the held-out chromosomes, one per strand-offset rule
+for off in iter one; do
+  .venv/bin/python scripts/ctx_control.py --bam ALIGNED.bam --model MODEL --nulllaw MODEL.nulllaw_wr.json \
+      --chroms chr9,chr12,chr16,chr20 --offset $off --threads 16 --out MODEL.nulllaw_wr.ctxcontrol.$off.npz
+done
 
 # 5. Freeze model, laws and control into a read-only release directory, with checksums
 .venv/bin/python scripts/freeze_release.py --model MODEL --strip-law MODEL.nulllaw_wr.json \
     --regen-law MODEL.nulllaw_wr.stripped_u.pad10gap0.json --ctx-control MODEL.nulllaw_wr.ctxcontrol.iter.npz \
-    --out RELEASE_DIR
+    --ctx-control MODEL.nulllaw_wr.ctxcontrol.one.npz --out RELEASE_DIR
 ```
 
 Notes:

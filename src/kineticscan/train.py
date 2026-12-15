@@ -28,6 +28,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
 KINETICS_TAGS = ("fi", "ri", "fp", "rp")
 DEFAULT_CHROMS = ",".join([f"chr{i}" for i in range(1, 23)] + ["chrX"])
+# Held out of the model and both laws; the per-context control is built from every read on them (DECISIONS #20).
+# About 15% of CHM13 chr1-22+X, and after chr1-7, where a sorted BAM's first law records fall.
+DEFAULT_CONTROL_CHROMS = "chr9,chr12,chr16,chr20"
 # held-out calibration: the criteria the released strip law was accepted on (observed / nominal at p = 1e-3)
 POOLED_BAND = (0.7, 1.4)
 PASS_BIN_BAND = (0.5, 2.0)
@@ -188,25 +191,62 @@ def tiles(skip: int, records: int, tile: int) -> List[Dict]:
     return out
 
 
+def record_chroms(bam: str, skip: int, n: int) -> Dict[str, int]:
+    """Chromosome of each primary record skip+1 .. skip+n, counted as the law fits count them ("*" unmapped)."""
+    out: Dict[str, int] = {}
+    recs = 0
+    with pysam.AlignmentFile(bam, "rb", check_sq=False) as b:
+        for r in b.fetch(until_eof=True):
+            if r.is_secondary or r.is_supplementary:
+                continue
+            recs += 1
+            if recs <= skip:
+                continue
+            if recs > skip + n:
+                break
+            c = r.reference_name if not r.is_unmapped and r.reference_name else "*"
+            out[c] = out.get(c, 0) + 1
+    return out
+
+
 def train_release(aligned: str, ref: str, out: str, reads: Optional[str] = None, threads: int = 8,
                   law_records: int = 300_000, law_skip: int = 0, tile: int = 30_000, heldout_records: int = 30_000,
                   chroms: str = DEFAULT_CHROMS, name: Optional[str] = None, work: Optional[str] = None,
                   resume: bool = False, allow_uncalibrated: bool = False, allow_model_mismatch: bool = False,
-                  log=print) -> Dict:
+                  control_chroms: Optional[str] = DEFAULT_CONTROL_CHROMS, log=print) -> Dict:
     reads = reads or aligned
+    held = [c for c in (control_chroms or "").split(",") if c]
+    if held and os.path.abspath(reads) != os.path.abspath(aligned):
+        raise TrainError("--control-chroms needs the laws fitted on --aligned (no --reads): the held-out reads "
+                         "are told apart by chromosome")
+    model_chroms = ",".join(c for c in chroms.split(",") if c and c not in held)
+    if not model_chroms:
+        raise TrainError("every --chroms chromosome is in --control-chroms: nothing left to train on")
     out = os.path.abspath(out)
     work = os.path.abspath(work or out + ".work")
     name = name or os.path.basename(out.rstrip("/"))
     if os.path.exists(work) and not resume:
         raise TrainError(f"{work} exists: pass --resume to continue that run, or choose another --work")
     inputs = check_inputs(aligned, ref, reads, out)
+    if held:
+        law_chroms = record_chroms(reads, law_skip, law_records + heldout_records)
+        bad = sorted(set(law_chroms) & set(held))
+        if bad:
+            raise TrainError(f"the law and held-out-check records (primary records {law_skip + 1}-"
+                             f"{law_skip + law_records + heldout_records}) include reads on {', '.join(bad)}, "
+                             f"which --control-chroms holds out; choose other control chromosomes or --law-skip")
+        with pysam.AlignmentFile(aligned, "rb") as b:
+            missing = [c for c in held if c not in b.references]
+        if missing:
+            raise TrainError(f"--control-chroms {', '.join(missing)} not in {aligned}")
+        inputs["law_record_chroms"] = law_chroms
     os.makedirs(work, exist_ok=True)
     run = Run(work, resume, log)
     run.rec.update(inputs=inputs, settings=dict(
         aligned=os.path.abspath(aligned), ref=os.path.abspath(ref), reads=os.path.abspath(reads), out=out, work=work,
         name=name, threads=threads, law_records=law_records, law_skip=law_skip, tile=tile,
-        heldout_records=heldout_records, chroms=chroms, allow_uncalibrated=allow_uncalibrated,
-        allow_model_mismatch=allow_model_mismatch),
+        heldout_records=heldout_records, chroms=chroms, model_chroms=model_chroms, control_chroms=held,
+        allow_uncalibrated=allow_uncalibrated, allow_model_mismatch=allow_model_mismatch),
         provenance=S.provenance(None, dict(driver="kineticscan.train")))
     mm = ["--allow-model-mismatch"] if allow_model_mismatch else []
     model = os.path.join(work, name + ".sitemodel")
@@ -215,7 +255,7 @@ def train_release(aligned: str, ref: str, out: str, reads: Optional[str] = None,
 
     run.steps([dict(name="model", outputs=[model + ".npz", model + ".json"],
                     cmd=_script("train_sitemodel.py") + [
-                        "--bam", aligned, "--ref", ref, "--out-prefix", model, "--chroms", chroms,
+                        "--bam", aligned, "--ref", ref, "--out-prefix", model, "--chroms", model_chroms,
                         "--threads", str(threads), "--A", "10", "--spec", "v2", "--min-passes", "1",
                         "--context", "read"])], threads)
 
@@ -259,9 +299,20 @@ def train_release(aligned: str, ref: str, out: str, reads: Optional[str] = None,
 
     law("regen_law", ["--population", "stripped", "--strip-law", strip_law, "--standardize-strands"], regen_law)
 
+    ctl = []
+    if held:
+        from . import ctxtau as CT
+        for off in ("iter", "one"):
+            c = CT.control_beside(strip_law, off)
+            run.steps([dict(name=f"ctx_control_{off}", outputs=[c],
+                            cmd=_script("ctx_control.py") + [
+                                "--bam", aligned, "--model", model, "--nulllaw", strip_law, "--chroms", ",".join(held),
+                                "--offset", off, "--threads", str(threads), "--out", c])], threads)
+            ctl += ["--ctx-control", c]
+
     run.steps([dict(name="freeze", outputs=[os.path.join(out, "MANIFEST.json")],
                     cmd=_script("freeze_release.py") + [
-                        "--model", model, "--strip-law", strip_law, "--regen-law", regen_law, "--out", out])],
+                        "--model", model, "--strip-law", strip_law, "--regen-law", regen_law, "--out", out] + ctl)],
               threads)
     run.rec.update(finished=time.strftime("%Y-%m-%dT%H:%M:%S"), release=out,
                    seconds_by_step={s["name"]: s["seconds"] for s in run.rec["steps"] if "seconds" in s})

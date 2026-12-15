@@ -22,7 +22,7 @@ from test_tailmodel import A, mu_ipd, mu_pw, kappa, pause, OFF_SD  # noqa: E402
 from synth_aligned import make_aligned_bam  # noqa: E402
 
 KW = dict(chroms="chrT", law_records=300, tile=100, heldout_records=200, threads=3, allow_model_mismatch=True,
-          log=lambda *_: None)
+          control_chroms=None, log=lambda *_: None)
 
 
 def _run(script, *args):
@@ -157,3 +157,78 @@ def test_tiles_cover_the_records_exactly():
     ts = T.tiles(300_000, 300_000, 30_000)
     assert len(ts) == 10 and ts[0]["skip"] == 300_000 and sum(t["n"] for t in ts) == 300_000
     assert [t["n"] for t in T.tiles(0, 250, 100)] == [100, 100, 50]
+
+
+# ---------------- held-out chromosomes and the per-context control (DECISIONS #20) ----------------
+def _two_chrom(data, tmp):
+    """The synthetic library on two identical chromosomes: the first 300 reads on chrT, the rest on chrU."""
+    fa = str(tmp / "two.fa")
+    with pysam.FastaFile(data["fa"]) as f:
+        seq = f.fetch("chrT")
+    with open(fa, "w") as fh:
+        fh.write(f">chrT\n{seq}\n>chrU\n{seq}\n")
+    pysam.faidx(fa)
+    raw, out = str(tmp / "two.unsorted.bam"), str(tmp / "two.bam")
+    with pysam.AlignmentFile(data["bam"]) as b:
+        h = b.header.to_dict()
+        h["SQ"] = [dict(SN="chrT", LN=len(seq)), dict(SN="chrU", LN=len(seq))]
+        recs = list(b.fetch(until_eof=True))       # one pass: a second until_eof fetch starts at EOF
+        names = list(dict.fromkeys(r.query_name for r in recs))
+        assert len(names) > 300
+        move = set(names[300:])
+        with pysam.AlignmentFile(raw, "wb", header=h) as o:
+            for r in recs:
+                d = r.to_dict()
+                if r.query_name in move:
+                    d["ref_name"] = "chrU"
+                    d["tags"] = [t.replace("SA:Z:chrT,", "SA:Z:chrU,") for t in d["tags"]]
+                o.write(pysam.AlignedSegment.from_dict(d, o.header))
+    pysam.sort("-o", out, raw); pysam.index(out)
+    return out, fa
+
+
+@pytest.fixture(scope="module")
+def held(data):
+    tmp = data["tmp"]
+    bam, fa = _two_chrom(data, tmp)
+    kw = dict(KW, chroms="chrT,chrU", control_chroms="chrU", law_records=150, heldout_records=100)
+    out = str(tmp / "relh")
+    rec = T.train_release(bam, fa, out, allow_uncalibrated=True, **kw)
+    return dict(out=out, rec=rec, bam=bam, fa=fa, kw=kw)
+
+
+def test_held_out_chromosome_trains_nothing_and_makes_the_control(held):
+    from kineticscan import ctxtau as CT
+    rec, out = held["rec"], held["out"]
+    assert rec["settings"]["model_chroms"] == "chrT" and rec["settings"]["control_chroms"] == ["chrU"]
+    assert set(rec["inputs"]["law_record_chroms"]) == {"chrT"}
+    m = REL.load_manifest(out)
+    prefix, law, _ = REL.release_paths(m)
+    assert json.load(open(prefix + ".json"))["provenance"]["params"]["chroms"] == "chrT"
+    with pysam.AlignmentFile(held["bam"]) as b:            # every primary record starting on chrU, once
+        n = sum(1 for r in b.fetch("chrU") if not (r.is_secondary or r.is_supplementary))
+    for off in ("iter", "one"):
+        z = CT.load_control(REL.release_ctx_control(m, off), m["model_fingerprint"], REL.sha256(law), off)
+        src = z["meta"]["source"]["params"]
+        assert src["chroms"] == ["chrU"] and src["model_training_chroms"] == ["chrT"]
+        assert z["meta"]["records"] == n > 0
+    st = out + ".strip.bam"                                # the default strip runs on this release
+    _run("strip_kinetics.py", "--in", held["bam"], "--out", st, "--release", out, "--allow-model-mismatch")
+    with pysam.AlignmentFile(st, check_sq=False) as b:
+        co = " ".join(b.header.to_dict().get("CO", []))
+    assert "keep=ctx" in co and "ctxcontrol.iter" in co
+
+
+def test_control_chromosomes_must_be_held_out(held, tmp_path):
+    with pytest.raises(T.TrainError, match="chrU"):       # law records now reach chrU
+        T.train_release(held["bam"], held["fa"], str(tmp_path / "r"), allow_uncalibrated=True,
+                        **dict(held["kw"], law_records=400))
+    with pytest.raises(T.TrainError, match="not in"):
+        T.train_release(held["bam"], held["fa"], str(tmp_path / "r2"), allow_uncalibrated=True,
+                        **dict(held["kw"], control_chroms="chrZ"))
+    m = REL.load_manifest(held["out"])
+    prefix, law, _ = REL.release_paths(m)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ctx_control.py"), "--bam", held["bam"],
+                        "--model", prefix, "--nulllaw", law, "--chroms", "chrT", "--out", str(tmp_path / "c.npz")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "trained on chrT" in r.stderr

@@ -155,9 +155,25 @@ def _task(task) -> Dict:
     return acc
 
 
-def library_counts(path: str, model, law, offset: str, n: int = DEFAULT_SAMPLE, threads: int = 1) -> Dict:
-    """Pass 1: per-context counts on a sample of the library (see sample_tasks). Same result for any threads."""
-    tasks, how = sample_tasks(path, n)
+def chrom_tasks(path: str, chroms: List[str], piece: int = 10_000_000) -> List[Tuple]:
+    """Tasks covering every primary mapped record that starts on these chromosomes (pieces of `piece` bp; each record
+    counted once). Needs a coordinate-sorted, indexed BAM that has every chromosome."""
+    with pysam.AlignmentFile(path, "rb", check_sq=False) as b:
+        if b.header.to_dict().get("HD", {}).get("SO") != "coordinate" or not b.has_index():
+            raise CtxTauError(f"{path} is not coordinate-sorted and indexed")
+        missing = [c for c in chroms if c not in b.references]
+        if missing:
+            raise CtxTauError(f"{path} has no {', '.join(missing)}")
+        out = []
+        for c in chroms:
+            i, L = b.references.index(c), b.lengths[b.references.index(c)]
+            out += [("region", i, lo, i, min(lo + piece, L), 10 ** 15) for lo in range(0, L, piece)]
+        return out
+
+
+def count_tasks(path: str, tasks: List[Tuple], model, law, offset: str, threads: int = 1) -> Dict:
+    """Per-context counts over these tasks (sample_tasks or chrom_tasks), added in task order: the same result for
+    any threads."""
     _G.update(model=model, law=law, offset=offset, path=path)
     try:
         if threads > 1 and len(tasks) > 1:
@@ -170,6 +186,13 @@ def library_counts(path: str, model, law, offset: str, n: int = DEFAULT_SAMPLE, 
     acc = empty_counts()
     for p in parts:
         acc = add(acc, p)
+    return acc
+
+
+def library_counts(path: str, model, law, offset: str, n: int = DEFAULT_SAMPLE, threads: int = 1) -> Dict:
+    """Pass 1: per-context counts on a sample of the library (see sample_tasks). Same result for any threads."""
+    tasks, how = sample_tasks(path, n)
+    acc = count_tasks(path, tasks, model, law, offset, threads)
     acc["sample"] = how
     return acc
 

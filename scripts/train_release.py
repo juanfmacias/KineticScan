@@ -4,8 +4,8 @@
   train_release.py --aligned ALIGNED.bam --ref REF.fa --out RELEASE_DIR [--reads READS.bam] [--threads N] ...
 
 Runs, in order: an input check, the read-context model (train_sitemodel.py), the strip law (fit_nulllaw.py reads
-in tiles, then aggregate), a held-out calibration check (transfer_check.py), the regeneration law, and
-freeze_release.py. The release is frozen only if the held-out check passes. Intermediate files and the run record
+in tiles, then aggregate), a held-out calibration check (transfer_check.py), the regeneration law, the per-context
+controls from the held-out chromosomes (ctx_control.py, one per offset rule), and freeze_release.py. The release is frozen only if the held-out check passes. Intermediate files and the run record
 (train.json: every step's command, exit status and time) are kept in RELEASE_DIR.work/.
 
 --aligned  pbmm2 output (--preset HIFI, without --strip) with the kinetics tags, sorted and indexed. The model is
@@ -35,7 +35,12 @@ def main():
     ap.add_argument("--tile", type=int, default=30_000, help="records per law tile (one subprocess each)")
     ap.add_argument("--heldout-records", type=int, default=30_000,
                     help="records after the law's records used for the held-out calibration check")
-    ap.add_argument("--chroms", default=T.DEFAULT_CHROMS, help="chromosomes the model is trained on")
+    ap.add_argument("--chroms", default=T.DEFAULT_CHROMS,
+                    help="chromosomes the model is trained on (minus --control-chroms)")
+    ap.add_argument("--control-chroms", default=T.DEFAULT_CONTROL_CHROMS,
+                    help="held out of the model and laws; the per-context control is built from every read on them "
+                         "(DECISIONS #20; default %(default)s). 'none': no control (the release then runs only "
+                         "--keep-rule single)")
     ap.add_argument("--name", default=None, help="file name stem inside the release (default: RELEASE_DIR's name)")
     ap.add_argument("--work", default=None, help="intermediate files (default: RELEASE_DIR.work)")
     ap.add_argument("--resume", action="store_true", help="continue a run in --work, skipping finished steps")
@@ -51,6 +56,7 @@ def main():
     try:
         rec = T.train_release(a.aligned, a.ref, a.out, reads=a.reads, threads=a.threads, law_records=a.law_records,
                               law_skip=a.law_skip, tile=a.tile, heldout_records=a.heldout_records, chroms=a.chroms,
+                              control_chroms=None if a.control_chroms == "none" else a.control_chroms,
                               name=a.name, work=a.work, resume=a.resume, allow_uncalibrated=a.allow_uncalibrated,
                               allow_model_mismatch=a.allow_model_mismatch, log=log)
     except T.TrainError as e:
