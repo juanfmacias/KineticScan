@@ -36,7 +36,7 @@ import heapq
 import json
 import os
 import sys
-from multiprocessing import Pool
+from .procpool import run_tasks
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -467,18 +467,14 @@ def convert(inp: str, out_bed_gz: str, summary: Optional[str] = None, argv: Opti
             for i, (c, lo, hi) in enumerate(chunks(hdr, chunk_bp, contigs))]
     head = os.path.join(tmp, "header.bed.gz")
     _bgzf_write(head, header_lines(inp, hdr, st, prov, argv))
-    pool = Pool(threads) if threads > 1 else None
-    try:
-        with open(out_bed_gz, "wb") as out:
-            _append_bgzf(out, head)
-            results = pool.imap(_chunk_work, jobs) if pool else map(_chunk_work, jobs)   # in chunk order
-            for path, c in results:
-                _add_counts(counts, c)
-                _append_bgzf(out, path)
-            out.write(_BGZF_EOF)
-    finally:
-        if pool:
-            pool.close(); pool.join()
+    results = (run_tasks(_chunk_work, jobs, threads, what="BED chunk") if threads > 1
+               else map(_chunk_work, jobs))                                              # in chunk order
+    with open(out_bed_gz, "wb") as out:
+        _append_bgzf(out, head)
+        for path, c in results:
+            _add_counts(counts, c)
+            _append_bgzf(out, path)
+        out.write(_BGZF_EOF)
     os.rmdir(tmp)
     pysam.tabix_index(out_bed_gz, preset="bed", force=True)
     res = dict(input=os.path.abspath(inp), output=os.path.abspath(out_bed_gz), bed_format=st["format"],

@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import os
-from multiprocessing import Pool
+from .procpool import run_tasks
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -158,10 +158,10 @@ def train_null(bam: str, ref: str, model_prefix: str, chroms: List[str], threads
     hist = np.zeros((len(SEG_W), NM), np.int64)
     by_pass = np.zeros((len(SEG_W), M.ExpectedModel(model_prefix, molpause=False).nb, 2), np.int64)
     stats = {}
-    with Pool(threads, initializer=_init, initargs=(g,)) as pool:
-        for chrom, h, bp, st in pool.imap_unordered(_work, chroms):
-            hist += h; by_pass += bp; stats[chrom] = st
-            log(f"    {chrom}: {st}")
+    for chrom, h, bp, st in run_tasks(_work, chroms, threads, initializer=_init, initargs=(g,), ordered=False,
+                                      what="chromosome of the segment null fit"):
+        hist += h; by_pass += bp; stats[chrom] = st
+        log(f"    {chrom}: {st}")
     meta, S_all = fit_null(hist)
     with np.errstate(invalid="ignore", divide="ignore"):
         fr = by_pass[:, :, 1] / by_pass[:, :, 0]

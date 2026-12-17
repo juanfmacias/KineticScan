@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import multiprocessing as mp
+from .procpool import map_tasks
 import os
 from typing import Dict, Iterator, List, Optional, Tuple
 
@@ -177,8 +177,7 @@ def count_tasks(path: str, tasks: List[Tuple], model, law, offset: str, threads:
     _G.update(model=model, law=law, offset=offset, path=path)
     try:
         if threads > 1 and len(tasks) > 1:
-            with mp.get_context("fork").Pool(min(threads, len(tasks))) as pool:
-                parts = pool.map(_task, tasks, chunksize=1)
+            parts = map_tasks(_task, tasks, threads, what="counting task")
         else:
             parts = [_task(t) for t in tasks]
     finally:

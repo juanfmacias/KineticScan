@@ -12,7 +12,7 @@ concatenated in order with samtools cat (via pysam) and removed.
 """
 from __future__ import annotations
 
-import multiprocessing as mp
+from .procpool import map_tasks
 import os
 import shutil
 import tempfile
@@ -73,8 +73,7 @@ def run(inp: str, out: str, fn: Callable[[Optional[int], Optional[int], str], Di
     _G["fn"] = fn
     try:
         if tasks:
-            with mp.get_context("fork").Pool(min(threads, len(tasks))) as pool:
-                res = pool.map(_work, tasks, chunksize=1)
+            res = map_tasks(_work, tasks, threads, what="shard")
             t_work = time.time()
             counts = [r[0] for r in res]
             pysam.cat("-o", out, *[t[3] for t in tasks])

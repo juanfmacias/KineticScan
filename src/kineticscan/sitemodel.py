@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import json
 import os
-from multiprocessing import Pool
+from .procpool import run_tasks
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -291,14 +291,14 @@ def _run_phase(phase, g, groups, threads, tmpdir, log):
                     tot[k] += z[k]
         os.remove(path)
 
-    with Pool(threads, initializer=_init, initargs=(g,)) as pool:
-        for gi, (path, st) in pool.imap_unordered(_work_indexed, jobs):
-            for c, v in st.items():
-                log(f"    {c}: {v}")
-            stats_by_group[gi] = st
-            done[gi] = path
-            while nxt in done:                      # add each group once every group before it is in
-                merge(done.pop(nxt)); nxt += 1
+    for gi, (path, st) in run_tasks(_work_indexed, jobs, threads, initializer=_init, initargs=(g,),
+                                    ordered=False, what="chromosome group of the model fit"):
+        for c, v in st.items():
+            log(f"    {c}: {v}")
+        stats_by_group[gi] = st
+        done[gi] = path
+        while nxt in done:                          # add each group once every group before it is in
+            merge(done.pop(nxt)); nxt += 1
     assert not done and nxt == len(jobs)
     allstats = {}
     for gi in range(len(jobs)):
