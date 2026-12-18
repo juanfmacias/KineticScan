@@ -223,7 +223,7 @@ It is meant to run from a frozen, read-only copy of the code at a release tag, s
 file you depend on:
 
 ```bash
-.venv/bin/python scripts/freeze_code_release.py --tag kineticscan-v1.0.0 --out CODE_DIR
+.venv/bin/python scripts/freeze_code_release.py --tag kineticscan-v1.1.0 --out CODE_DIR
 export KS_RELEASES_ROOT=/path/to/releases     # the directory holding your model release directories
 CODE_DIR/ks-deploy strip IN.bam OUTDIR        # log ends: LOSSY: ... / SAFE TO DELETE ORIGINAL: yes|no
 CODE_DIR/ks-deploy regenerate OUTDIR/IN.stripped.bam OUTDIR --seed 0

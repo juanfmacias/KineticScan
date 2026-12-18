@@ -4,4 +4,4 @@ Pipeline: decode codec-V1 kinetics -> empirical k-mer context model of expected
 (unmodified) IPD/PW -> pass-weighted per-base z-scores per strand -> FDR-called
 stretches of abnormal bases.
 """
-__version__ = "1.0.0"   # major = stripped-file format (stripregen.FORMAT)
+__version__ = "1.1.0"   # major = stripped-file format (stripregen.FORMAT)
