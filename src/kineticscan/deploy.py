@@ -142,11 +142,14 @@ def find_releases(root: str) -> List[Dict]:
 
 
 def select_release(read_groups: List[Dict], releases: List[Dict], root: str = "") -> Dict:
-    """The one release whose training read groups cover every input read group's chemistry."""
+    """The one release whose training read groups cover every input read group's chemistry, leaving out any release
+    that another covering release names in its MANIFEST `supersedes`."""
     if not read_groups:
         raise DeployError("the input has no @RG read groups: its chemistry cannot be matched to a model release")
     want = {chemistry(g) for g in read_groups}
     fits = [m for m in releases if want <= {chemistry(g) for g in (m.get("training_read_groups") or [])}]
+    replaced = {nm for m in fits for nm in m.get("supersedes") or []}       # a newer release names the ones it replaces
+    fits = [m for m in fits if os.path.basename(os.path.normpath(m.get("_dir", ""))) not in replaced]
     if len(fits) == 1:
         return fits[0]
     named = "; ".join(str(dict(zip(S.CHEMISTRY_KEYS, c))) for c in sorted(want, key=str))

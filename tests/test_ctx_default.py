@@ -163,3 +163,18 @@ def test_release_carries_the_control(setup, rel, ctl, tmp_path):
         bad = str(tmp_path / "bad.npz")
         CT.write_control(ctl["lib"], bad, ctl["model"].fingerprint, "0" * 64, "iter", {})
         REL.freeze(rel["prefix"], rel["law"], rel["f5"], str(tmp_path / "R2"), {}, ctx_controls=[bad])
+
+
+def test_release_supersedes_a_sibling(rel, tmp_path):
+    REL.freeze(rel["prefix"], rel["law"], rel["f5"], str(tmp_path / "old"), dict(test=True))
+    REL.freeze(rel["prefix"], rel["law"], rel["f5"], str(tmp_path / "new"), dict(test=True), supersedes=["old"])
+    assert REL.load_manifest(str(tmp_path / "new"))["supersedes"] == ["old"]
+    assert REL.load_manifest(str(tmp_path / "old"))["supersedes"] == []
+    from kineticscan import deploy as D
+    rels = D.find_releases(str(tmp_path))
+    rgs = rels[0]["training_read_groups"]
+    if rgs:                                                        # the synthetic model records its read groups
+        assert D.select_release(rgs, rels)["_dir"].endswith("new")
+    for bad in ("missing", "../old"):                             # only an existing sibling release
+        with pytest.raises(ValueError, match="supersedes"):
+            REL.freeze(rel["prefix"], rel["law"], rel["f5"], str(tmp_path / f"x_{bad[-3:]}"), {}, supersedes=[bad])

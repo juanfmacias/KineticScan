@@ -117,11 +117,17 @@ def _manifest_file(m: Dict, role: str, sha: Optional[str], name: Optional[str]) 
 
 
 def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, commit: Dict,
-           ctx_controls: Optional[List[str]] = None) -> Dict:
+           ctx_controls: Optional[List[str]] = None, supersedes: Optional[List[str]] = None) -> Dict:
     """Copy model + laws (+ per-context controls) into a new read-only release directory with a MANIFEST.json.
-    Refuses an existing dir."""
+    Refuses an existing dir. supersedes: names of sibling release directories (same parent) this one replaces for
+    chemistry selection (deploy.select_release); each must exist and be a release. The old ones stay, so their
+    stripped files still regenerate."""
     if os.path.exists(out_dir):
         raise FileExistsError(f"{out_dir} exists: a release is never edited; freeze a new directory")
+    parent = os.path.dirname(os.path.abspath(out_dir))
+    for nm in supersedes or []:
+        if os.path.basename(nm) != nm or not os.path.exists(os.path.join(parent, nm, MANIFEST)):
+            raise ValueError(f"--supersedes {nm}: no release of that name beside {out_dir}")
     with open(model_prefix + ".json") as fh:
         meta = json.load(fh)
     with open(strip_law) as fh:
@@ -177,7 +183,7 @@ def freeze(model_prefix: str, strip_law: str, regen_law: str, out_dir: str, comm
                               population=rl.get("population"), standardized=rl.get("standardized"),
                               fitted_with_strip_law=rl.get("strip_law")),
                strip_law=dict(version=sl.get("version"), population=sl.get("population", "all")),
-               **commit)
+               supersedes=list(supersedes or []), **commit)
     p = os.path.join(out_dir, MANIFEST)
     with open(p, "w") as fh:
         json.dump(man, fh, indent=1, default=str)

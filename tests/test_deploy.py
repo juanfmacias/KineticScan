@@ -144,6 +144,16 @@ def test_select_release_by_chemistry():
         D.select_release([], [ra])
 
 
+def test_select_release_supersedes():
+    a = dict(READTYPE="CCS", BINDINGKIT="102-739-100", SEQUENCINGKIT="s", BASECALLERVERSION="5.0", FRAMERATEHZ="100")
+    old = dict(_dir="/r/old", training_read_groups=[dict(a, ID="x")])
+    new = dict(_dir="/r/new/", training_read_groups=[dict(a, ID="y")], supersedes=["old"])
+    assert D.select_release([dict(a, ID="in")], [old, new])["_dir"] == "/r/new/"
+    other = dict(_dir="/r/other", training_read_groups=[dict(a, ID="z")])
+    with pytest.raises(D.DeployError, match="2 model releases"):                # supersedes names only "old"
+        D.select_release([dict(a, ID="in")], [old, new, other])
+
+
 def test_release_for_strip_by_recorded_dir_then_by_checksum(mrel):
     man = REL.load_manifest(mrel["R"])
     sha = next(f["sha256"] for f in man["files"] if f["role"] == "model_json")
