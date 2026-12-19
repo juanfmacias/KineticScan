@@ -16,7 +16,8 @@ every base:
 Truth for the offset: the one-pass offset of the SAME strand without spikes (the polymerase's own speed).
 Patterns: 'scattered' (random bases) and 'clustered' (runs of CLUSTER tested bases). Seeds fixed per read index.
 
-Accumulated per (pattern, f, k, method): strands, sum and sum of squares of the offset bias, and at each tau in
+Accumulated per (pattern, f, k, method): strands, sum and sum of squares of the offset bias, its per-strand
+histogram (BIAS_EDGES, 0.01 log IPD, ends clipped; aggregate writes OUT.bias_hist.tsv), and at each tau in
 TAUS: spiked bases flagged / spiked bases (recall), unspiked tested bases flagged / unspiked (false-flag rate).
 """
 import argparse, json, os, sys
@@ -34,6 +35,7 @@ CLEAN_TAU, CLEAN_PAD = 1e-2, 5
 ITER_TOL, ITER_MAX = 1e-3, 6
 CLUSTER = 10
 TAUS = (1e-3, 1e-2, 3e-2)
+BIAS_EDGES = np.round(np.linspace(-1.0, 2.0, 301), 6)   # per-strand offset error histogram (log IPD); ends clipped
 METHODS = ("one", "two", "iter")
 CONDS = ([("scattered", f, k) for f in (0.0, 0.01, 0.05, 0.10, 0.25, 0.40) for k in (2.0, 4.0, 8.0)]
          + [("clustered", f, 2.0) for f in (0.05, 0.25)])
@@ -101,6 +103,7 @@ def run(a):
     sp_flag = np.zeros((nC, nM, nT), np.int64); sp_tot = np.zeros(nC, np.int64)
     un_flag = np.zeros((nC, nM, nT), np.int64); un_tot = np.zeros(nC, np.int64)
     iters = np.zeros((nC, ITER_MAX + 1), np.int64)
+    bias_hist = np.zeros((nC, nM, BIAS_EDGES.size - 1), np.int64)
     tot = dict(records=0, strands=0, strands_no_kin=0)
     with pysam.AlignmentFile(a.kin, "rb", check_sq=False) as b:
         it = (r for r in b.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary))
@@ -140,13 +143,15 @@ def run(a):
                         off, p = res[meth]
                         d = off - truth
                         strands[ci, mi] += 1; bias[ci, mi] += d; bias2[ci, mi] += d * d
+                        bi = int(np.clip(np.searchsorted(BIAS_EDGES, d, side="right") - 1, 0, BIAS_EDGES.size - 2))
+                        bias_hist[ci, mi, bi] += 1
                         for ti, tau in enumerate(TAUS):
                             fl = p < tau
                             sp_flag[ci, mi, ti] += int((fl & sm).sum())
                             un_flag[ci, mi, ti] += int((fl & ~sm).sum())
     np.savez_compressed(a.out + ".npz", strands=strands, bias=bias, bias2=bias2, sp_flag=sp_flag, sp_tot=sp_tot,
-                        un_flag=un_flag, un_tot=un_tot, iters=iters)
-    S.write_json(dict(totals=tot, conds=CONDS, methods=METHODS, taus=TAUS, clean_tau=CLEAN_TAU,
+                        un_flag=un_flag, un_tot=un_tot, iters=iters, bias_hist=bias_hist)
+    S.write_json(dict(totals=tot, conds=CONDS, methods=METHODS, taus=TAUS, bias_edges=BIAS_EDGES.tolist(), clean_tau=CLEAN_TAU,
                       clean_pad=CLEAN_PAD, iter_tol=ITER_TOL, iter_max=ITER_MAX, cluster=CLUSTER,
                       provenance=S.provenance(a.kin, dict(vars(a), release_dir=rel["_dir"],
                                                           release_manifest_sha256=rel["_sha256"],
@@ -174,6 +179,13 @@ def aggregate(a):
                     rec = acc["sp_flag"][ci, mi, ti] / acc["sp_tot"][ci] if acc["sp_tot"][ci] else float("nan")
                     ff = acc["un_flag"][ci, mi, ti] / max(acc["un_tot"][ci], 1)
                     fh.write(f"{pat}\t{f:g}\t{k:g}\t{meth}\t{n}\t{bm:.5f}\t{bs:.5f}\t{tau:g}\t{rec:.5f}\t{ff:.6f}\n")
+    if "bias_hist" in acc:
+        with open(a.out + ".bias_hist.tsv", "w") as fh:
+            fh.write("pattern\tf\tk\tmethod\tbin_lo\tbin_hi\tstrands\n")
+            for ci, (pat, f, k) in enumerate(CONDS):
+                for mi, meth in enumerate(METHODS):
+                    for bi in np.flatnonzero(acc["bias_hist"][ci, mi]):
+                        fh.write(f"{pat}\t{f:g}\t{k:g}\t{meth}\t{BIAS_EDGES[bi]:g}\t{BIAS_EDGES[bi + 1]:g}\t{acc['bias_hist'][ci, mi, bi]}\n")
     S.write_json(dict(totals=tot, parts=parts, conds=CONDS, methods=METHODS, taus=TAUS), a.out + ".json")
     print(json.dumps(tot))
 
