@@ -2,9 +2,12 @@
 """Train the expected-kinetics model (sitemodel) on an aligned HiFi BAM.
 
 Usage:
-  train_sitemodel.py --bam ALN.bam --ref REF.fa --out-prefix PREFIX \
+  train_sitemodel.py --bam ALN.bam [ALN2.bam ...] --ref REF.fa --out-prefix PREFIX \
       [--chroms chr1,...] [--threads 8] [--A 10] [--spec v2] [--min-passes 3] \
       [--min-count 50] [--winsor-k 4]
+  train_sitemodel.py --bam-list BAMS.txt ...   (one path per line; # comments)
+Several BAMs are pooled into one model: same chemistry, no read group in two of them
+(sitemodel.check_training_bams). One BAM trains exactly as before.
 --spec defaults to v2, the current model. Earlier versions defaulted to v1, and the
 HG01081 v2 model was trained with an explicit --spec v2.
 Writes PREFIX.npz (mu/kappa/level/count per context, IPD and PW) and
@@ -26,7 +29,10 @@ def log(msg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bam", required=True); ap.add_argument("--ref", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--bam", nargs="+", help="aligned, sorted, indexed; several are pooled into one model")
+    src.add_argument("--bam-list", help="file with one training BAM path per line")
+    ap.add_argument("--ref", required=True)
     ap.add_argument("--out-prefix", required=True)
     ap.add_argument("--chroms", default=",".join([f"chr{i}" for i in range(1, 23)] + ["chrX"]))
     ap.add_argument("--threads", type=int, default=8)
@@ -42,9 +48,19 @@ def main():
     ap.add_argument("--context", choices=("reference", "read"), default="reference",
                     help="where ctx comes from: the reference (default) or the read SEQ (strip/regenerate)")
     a = ap.parse_args()
+    if a.bam_list:
+        with open(a.bam_list) as fh:
+            a.bam = [l.strip() for l in fh if l.strip() and not l.lstrip().startswith("#")]
+        a.bam_list = os.path.abspath(a.bam_list)
+    bams = a.bam if len(a.bam) > 1 else a.bam[0]          # one BAM: recorded exactly as before
+    if len(a.bam) > 1:
+        M.check_training_bams(a.bam)
+    a.bam = bams
     os.makedirs(os.path.dirname(os.path.abspath(a.out_prefix)), exist_ok=True)
     spec = M.SPECS[a.spec]
     params = dict(vars(a), spec_windows=spec)
+    if params["bam_list"] is None:                          # keep a one-BAM run's record as it was
+        params.pop("bam_list")
     prov = S.provenance(a.bam, params)
     log(f"provenance: commit {prov['kineticscan_commit']} dirty={prov['kineticscan_dirty']} "
         f"job={prov['slurm_job_id']}  RG={prov['read_groups']}")

@@ -423,17 +423,38 @@ def code_identity(root: Optional[str] = None) -> Dict:
                 dirty=dirty, dirty_files=files[:50])
 
 
-def provenance(bam_path: Optional[str], params: Dict) -> Dict:
-    """bam_path may be None for outputs made from the reference alone."""
-    rg, pg = bam_read_groups(bam_path) if bam_path else ([], [])
+def provenance(bam_path, params: Dict) -> Dict:
+    """bam_path may be None for outputs made from the reference alone. It may also be a list of BAMs (a model
+    pooled from several): a list of one records exactly what the path alone does; for more, "bam" is the list of
+    paths, "read_groups" all their read groups (what check_compatible compares a BAM's chemistry with), "programs"
+    all their @PG lines, and "bams" the same per BAM."""
+    per_bam = None
+    if isinstance(bam_path, (list, tuple)):
+        if len(bam_path) == 1:
+            bam_path = bam_path[0]
+        else:
+            per_bam = []
+            for b in bam_path:
+                r_, p_ = bam_read_groups(b)
+                per_bam.append({"bam": os.path.abspath(b), "read_groups": r_, "programs": p_})
+    if per_bam is not None:
+        bam_rec = [d["bam"] for d in per_bam]
+        rg = [g for d in per_bam for g in d["read_groups"]]
+        pg = [p for d in per_bam for p in d["programs"]]
+    else:
+        rg, pg = bam_read_groups(bam_path) if bam_path else ([], [])
+        bam_rec = os.path.abspath(bam_path) if bam_path else None
     ci = code_identity()
-    return {"bam": os.path.abspath(bam_path) if bam_path else None, "read_groups": rg, "programs": pg,
-            "kineticscan_commit": ci["commit"], "kineticscan_dirty": ci["dirty"],
-            "kineticscan_dirty_files": ci["dirty_files"],
-            "kineticscan_version": ci["version"], "kineticscan_tag": ci["tag"], "kineticscan_code": ci["kind"],
-            "kineticscan_root": ci["root"],
-            "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-            "host": os.uname().nodename, "params": params}
+    out = {"bam": bam_rec, "read_groups": rg, "programs": pg,
+           "kineticscan_commit": ci["commit"], "kineticscan_dirty": ci["dirty"],
+           "kineticscan_dirty_files": ci["dirty_files"],
+           "kineticscan_version": ci["version"], "kineticscan_tag": ci["tag"], "kineticscan_code": ci["kind"],
+           "kineticscan_root": ci["root"],
+           "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+           "host": os.uname().nodename, "params": params}
+    if per_bam is not None:
+        out["bams"] = per_bam
+    return out
 
 
 def write_json(obj, path: str) -> None:

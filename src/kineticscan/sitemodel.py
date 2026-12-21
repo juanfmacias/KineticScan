@@ -25,6 +25,13 @@ candidate windows, by summing cells over the offsets a candidate leaves out.
 The model-error term tau^2 (see sitescore) needs site-level aggregation and is
 a separate step; it is NOT fitted here.
 
+Several BAMs (train(bam=[...])): every pass reads all of them, chromosome by
+chromosome, the BAMs in the order given, so pass 1's winsorizing bounds and the
+pass-law fit see the pooled data. One BAM (a path, or a list of one) trains
+exactly as before. The BAMs must share one chemistry and no read group: the
+same read group in two BAMs means the same molecules counted twice
+(check_training_bams).
+
 v2 (spec keys "normalize" and "tail"):
 - Molecule-strand normalization. Each (read, strand) has its own kinetic speed
   (z autocorrelation 0.26 at 200 bp on HG01081 s4). From pass 2 on, every
@@ -138,10 +145,14 @@ def _iter_batches(chrom, chrom_idx, stats, flush_at=20_000_000):
     norm = g.get("norm_ref")
     buf = {k: [] for k in ("ctx", "yi", "yp", "nb", "ninv", "half")}
     nbuf = 0
-    it = S.iter_clean_obs(g["bam"], g["ref"], chrom, A=g["A"], frac=g["frac"],
-                          min_passes=g["min_passes"], seed=g["seed"] + chrom_idx,
-                          stats=stats, context=g.get("context", "reference"))
-    for o in it:
+
+    def _obs():
+        # BAMs in the order given; the first BAM's seed is the single-BAM seed, so one BAM trains as before
+        for bi, bam in enumerate(g["bams"]):
+            yield from S.iter_clean_obs(bam, g["ref"], chrom, A=g["A"], frac=g["frac"],
+                                        min_passes=g["min_passes"], seed=g["seed"] + chrom_idx + bi * 10**4,
+                                        stats=stats, context=g.get("context", "reference"))
+    for o in _obs():
         cg = cg_mask(o["ctx"])            # same rule as every scorer
         if cg.all():
             continue
@@ -551,18 +562,69 @@ SPECS = {"v0": SPEC_V0, "v1": SPEC_V1, "v2": SPEC_V2}
 DEFAULTS = SPEC_V1
 
 
-def train(bam: str, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
+class TrainingBamError(ValueError):
+    pass
+
+
+def training_bams(bam) -> List[str]:
+    """train()'s bam argument as a list of paths: a path, or a list/tuple of paths."""
+    bams = [bam] if isinstance(bam, (str, os.PathLike)) else list(bam)
+    if not bams:
+        raise TrainingBamError("no training BAM given")
+    return [os.fspath(b) for b in bams]
+
+
+def check_training_bams(bams: Sequence[str]) -> List[Dict]:
+    """Refuse a set of training BAMs that cannot be pooled into one model; return each BAM's read groups.
+    - the same file twice (by real path);
+    - more than one chemistry (sitectx.CHEMISTRY_KEYS) across them: train one model per chemistry;
+    - a read group ID in two BAMs: the same movie and barcode, i.e. the same molecules counted twice (HPRC2
+      holds both the original and a reprocessed copy of some cells);
+    - a BAM without an index (the model reads by region)."""
+    import pysam
+    probs, seen_path, seen_rg, out, chems = [], {}, {}, [], set()
+    for b in bams:
+        rp = os.path.realpath(b)
+        if rp in seen_path:
+            probs.append(f"{b} is the same file as {seen_path[rp]}")
+            continue
+        seen_path[rp] = b
+        rgs, _ = S.bam_read_groups(b)
+        for g in rgs:
+            if g.get("ID") in seen_rg:
+                probs.append(f"read group {g.get('ID')} is in both {seen_rg[g.get('ID')]} and {b} "
+                             f"(the same molecules twice?)")
+            seen_rg.setdefault(g.get("ID"), b)
+            chems.add(tuple(g.get(k) for k in S.CHEMISTRY_KEYS))
+        with pysam.AlignmentFile(b, "rb") as f:
+            if not f.has_index():
+                probs.append(f"{b} has no index (samtools index); the model reads it by region")
+        out.append(dict(bam=os.path.abspath(b), read_groups=rgs))
+    if len(chems) > 1:
+        probs.append(f"{len(chems)} chemistries across the training BAMs: "
+                     f"{[dict(zip(S.CHEMISTRY_KEYS, c)) for c in sorted(chems, key=str)]}; train one model per chemistry")
+    if probs:
+        raise TrainingBamError("training BAMs cannot be pooled:\n  " + "\n  ".join(probs))
+    return out
+
+
+def train(bam, ref: str, chroms: List[str], A: int = 10, frac: float = 1.0,
           min_passes: int = 3, min_count: int = 50, winsor_k: float = 4.0,
           block: int = 100_000, threads: int = 8, seed: int = 20261111,
           spec: Optional[Dict] = None, tmpdir: Optional[str] = None, log=print,
           context: str = "reference") -> Dict:
+    """bam: one path, or a list of paths pooled into one model (module docstring; check_training_bams)."""
     spec = json.loads(json.dumps(spec or DEFAULTS))
     edges = pass_edges_for(min_passes)
     for ch in ("ipd", "pw"):
         need = max(abs(o) for o in spec[ch]["max_offsets"])
         if need > A:
             raise ValueError(f"A={A} smaller than {ch} max window |offset| {need}")
-    g = dict(bam=bam, ref=ref, A=A, frac=frac, min_passes=min_passes, seed=seed,
+    bams = training_bams(bam)
+    if len(bams) > 1:
+        check_training_bams(bams)
+        log(f"{len(bams)} training BAMs, pooled: {bams}")
+    g = dict(bams=bams, ref=ref, A=A, frac=frac, min_passes=min_passes, seed=seed,
              block=block, ipd=spec["ipd"], pw=spec["pw"], context=context,
              pass_edges=edges, nb=int(edges.size - 1))
     groups = _groups(chroms, ref, threads)
