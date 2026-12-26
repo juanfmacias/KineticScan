@@ -4,8 +4,7 @@
   keep_rule_frontier.py run --kin ORIG.bam [--ml ORIG_A.bam] --release DIR --skip N --n N --out OUT
   keep_rule_frontier.py aggregate --manifest LIST --out OUT
 
-Juan, 2026-12-13: "not having a fixed tau exactly, but instead look at p-values clustered together. kinda like
-joint calling" -> "yes run these tests".
+Instead of one fixed tau, these rules weigh clustered p-values together, as joint calling does.
 
 Per strand, KineticScan's smallest of the four p-values at every tested base (deployed single-pass offset, as the
 strip). Always kept, as in the strip: untested bases and the CpG margin (cg_extra). Pad 0, gap 0. Rules for the
@@ -15,14 +14,14 @@ flagged set F (kept = always | F):
   region  tau_l, W, alpha     F = (p < 1e-3) | (p < tau_l and the window of +-W bases around it is enriched):
                               k of its n tested bases have p < tau_l; enriched if P(Binom(n, r) >= k) < alpha,
                               r = 4 * tau_l (the nominal null rate of "any of four tests below tau_l")
-Joint window and ML-protect rules (2026-12-13, Juan: "yes run both measurements"):
+Joint window and ML-protect rules (added 2026-12-13):
   joint   w, tau_b, tau_j     F = (p < tau_b) | the whole window i+OFFS[w] of every anchor i whose joint IPD+PW
                               z vector is extreme: d2 above the training-library cut for per-anchor rate tau_j
                               (joint_window_null.py; needs --joint-null; tau_b 0 = joint test alone)
   protect cut, tau_b, pad     F = dilate(p < tau_b, pad) | the footprint span A-1..A+5 (sensing-strand read order)
                               of every A whose stored caller likelihood is >= cut (needs --ml; cut 256 = none)
   refine  w, tau_r, tau_j     F = (p < 1e-3) | (p < tau_r and the base lies in a window over the tau_j cut)
-                              (Juan 2026-12-14: "a relaxed single cut with a joint test to refine")
+                              (a relaxed single cut that the joint test refines; added 2026-12-14)
   ctxtau  table               F = p < the table's cut for the base's centred 5-mer (ctx_tau.py; needs --ctx-tau)
 Measured per rule: strand bases and kept bases (both strands); with --ml, for every A outside always-kept zones on
 its sensing strand (A+a <- reverse kinetics, T-a <- forward), whether it is in F, by Jasmine ML bin.

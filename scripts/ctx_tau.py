@@ -9,7 +9,7 @@
 The default strip (strip_kinetics.py --keep-rule ctx, DECISIONS #19) counts and cuts on the library's own reads
 itself (kineticscan.ctxtau); this script is for the analyses and for making the control from the training library.
 
-Juan, 2026-12-14: "maybe we need context specific tau?" -> "Yes, run it".
+The script tests whether each sequence context needs its own tau instead of one shared cut.
 
 Context = the 5-mer centred on the base, in the strand's read order (tested bases have no CG within +-A, so no
 5-mer holds a CG). For every context c and cut t on the grid T, F_c(t) = share of c's tested bases whose

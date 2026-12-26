@@ -4,7 +4,7 @@
   m6a_neighbour_profile.py run --kin ORIG.bam --ml ORIG_A.bam --release DIR --skip N --n N --out OUT
   m6a_neighbour_profile.py aggregate --manifest LIST --out OUT
 
-Juan, 2026-12-13: "yes check the neighboring bases". The per-A figure showed KineticScan's p at the A itself does
+The script checks the neighbouring bases. The per-A figure showed that KineticScan's p at the A itself does
 not grade Jasmine's middle likelihoods (4-223). Jasmine scores a window of kinetics around the A, so a middling ML
 may come from slowdowns at neighbouring bases. This measures that.
 

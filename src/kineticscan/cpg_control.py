@@ -232,8 +232,8 @@ def run_cpg_control(cm: _model.ContextModel, bam_path: str,
 # The island-O/E control uses CpG-island-ness as a *proxy* for methylation, but
 # island-ness is entangled with GC composition -- and the parametric context
 # model leaves a GC-correlated residual that can swamp (or invert) the faint 5mC
-# signal. Revio's own MM/ML 5mC calls let us split cytosines at IDENTICAL CpG
-# context into methylated vs unmethylated and compare their kinetics directly,
+# signal. Revio's own MM/ML 5mC calls split cytosines at IDENTICAL CpG
+# context into methylated vs unmethylated for a direct comparison of kinetics,
 # which removes the GC confound entirely.
 #
 # Caveat (document in any report): Revio's 5mC model is itself kinetics-based,

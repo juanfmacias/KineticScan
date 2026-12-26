@@ -3,7 +3,7 @@
 
   m6a_ml_near_m6a.py --ml ORIG_A.bam --n N --out OUT
 
-Juan, 2026-12-13: "do adjacent bases to a real m6a have middle ML value or no?"
+The script tests whether A's next to a real m6A get middle ML values.
 For every A with an m6A likelihood (sites A+a and T-a, each on its own strand of the read; Jasmine 26.1.3
 --6mA-min-probability 0, so every A has one), the distance to the nearest OTHER A of the same site with ML 224-255
 ("likely m6A"), in read bases, 1..DMAX, or "none within DMAX". Counts per (site, distance, ML 0-255). No kinetics;

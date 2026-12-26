@@ -4,8 +4,8 @@
   synthetic_damage.py run --kin STANDARD.bam --release DIR --skip N --n N --out OUT
   synthetic_damage.py aggregate --manifest LIST --out OUT
 
-Juan, 2026-12-13: "we don't know a priori how many bases in a given library would be modified. say a sample has a
-ton of DNA damage" -> "set up the synthetic damage test".
+The number of modified bases in a library is unknown in advance, and a heavily damaged sample may carry many. This
+test measures how the offset copes as that number grows.
 
 On a standard HiFi library (no m6A), per strand: pick a share f of the TESTED bases (modelled, uncensored, not CpG),
 slow their IPD by a factor k (add log k to log IPD; PW untouched), then estimate the speed offset three ways and test

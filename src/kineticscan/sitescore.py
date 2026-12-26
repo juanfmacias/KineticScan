@@ -10,7 +10,7 @@ For each reference position p and read strand s, pool the clean molecules:
 
 tau^2 is estimated from the sites themselves, robustly: the value that makes
 the MEDIAN of z^2 over CG-free sites equal the chi^2_1 median (0.4549). The
-modified/damaged sites we hunt are a sparse tail, so they barely move a median.
+modified/damaged target sites are a sparse tail, so they barely move a median.
 Then the empirical null (scaled-t quantile fit) and BH across CG-free sites.
 The order matters: per-context variance first, empirical null second.
 

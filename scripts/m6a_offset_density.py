@@ -1,6 +1,7 @@
 #!/usr/bin/env python
-"""Does the per-strand speed offset absorb m6A? (Plan_Benchmark_Manuscript §10e; Juan 2026-12-13: "measure the
-offset against m6A density")
+"""Does the per-strand speed offset absorb m6A? (Plan_Benchmark_Manuscript §10e)
+
+The script measures the offset against m6A density.
 
   m6a_offset_density.py run --kin ORIG.bam --ml ORIG_A.bam --release DIR --skip N --n N --out OUT.tsv
 

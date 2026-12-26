@@ -6,8 +6,7 @@
   joint_window_null.py agg-fit   --manifest LIST --out NULL            (writes NULL.json: mean, covariance)
   joint_window_null.py agg-calib --manifest LIST --null NULL.json --out NULL_CAL   (adds d2 cuts per tau)
 
-Juan, 2026-12-13: "the joint analysis thats where the remaining value dwells ... only capture what is worth
-retaining" -> "yes run both measurements".
+The joint test looks for signal that single-base tests miss, so that the strip retains only the kinetics that carry it.
 
 At every anchor base i of a strand, the vector of IPD and PW z (deployed single-pass offset, capped at +-ZCAP)
 over the window i+OFFS[w] (strand read order), both channels: 2 * len(OFFS[w]) numbers. Only windows whose every

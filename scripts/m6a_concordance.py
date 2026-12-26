@@ -6,7 +6,7 @@
                            --out OUT
   m6a_concordance.py aggregate --manifest LIST --out OUT
 
-Juan, 2026-12-12: use the full m6A likelihoods (ML), never calls; choose tau from the curve. No ML threshold anywhere.
+The analysis uses the full m6A likelihoods (ML), never calls, and applies no ML threshold; the curve sets tau.
 
 Per read (primary records of an unaligned Fiber-seq BAM with on-instrument Jasmine --6ma):
 - m6A sites in forward read coordinates: A+a at read A's (forward strand) and T-a at read T's (the reverse strand's A

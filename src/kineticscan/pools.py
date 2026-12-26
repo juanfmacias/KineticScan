@@ -328,9 +328,9 @@ def score_region(bam_path: str, ref_fasta: str, chrom: str, start: int, end: int
 # from the (calibrated) null tail, but a window of W adjacent bases summing to a
 # large directional z is a shape the null essentially never makes -- so a lone
 # damage EVENT becomes a confident per-molecule call without genome-wide FDR.
-# We score each read's z-track with a sliding window-sum/sqrt(W) (directional:
-# lesions raise IPD), calibrate that statistic's null empirically per chunk, and
-# emit runs in the extreme tail.
+# The caller scores each read's z-track with a sliding window-sum/sqrt(W) (directional:
+# lesions raise IPD), calibrates that statistic's null empirically per chunk, and
+# emits runs in the extreme tail.
 # --------------------------------------------------------------------------- #
 def _read_z_tracks(acc: Dict[Tuple[int, str], _Accum], min_depth: int
                    ) -> Dict[str, Dict[str, List[Tuple[int, float]]]]:
@@ -388,7 +388,7 @@ def _longest_run(seq: str) -> int:
 def complexity_class(seq: str) -> str:
     """Classify a footprint's local reference context. Homopolymer slippage and
     low-complexity tracts produce per-molecule kinetic runs that mimic a lesion
-    footprint, so we SPLIT them out rather than discard -- they are real events,
+    footprint, so the function SPLITS them out rather than discarding them -- they are real events,
     just a different class than damage. Returns 'homopolymer' / 'low_complexity'
     / 'complex' / 'other'."""
     s = seq.upper()

@@ -1,13 +1,13 @@
 """Empirical k-mer context model of expected (unmodified) kinetics.
 
-We model ``y = log1p(frames)`` for IPD and PW as a function of local sequence
+The model describes ``y = log1p(frames)`` for IPD and PW as a function of local sequence
 context (a centered k-mer). The expectation is estimated robustly from the bulk
-of the data; the very modifications/lesions we hunt are a sparse contaminant of
+of the data; the target modifications/lesions are a sparse contaminant of
 that bulk, handled by (a) a log transform that tames the right tail and (b) a
 winsorizing refit that excludes outliers from the baseline.
 
 Pass-depth is handled separately: a consensus value averaged over ``n`` passes
-has lower variance than one from few passes. We fit a global variance law
+has lower variance than one from few passes. The model fits a global variance law
 ``Var(y | n) = a/n + b`` in log space (homoscedastic across contexts -- a
 reasonable first-order assumption once log-transformed), so the per-base z-score
 is ``(y - mu_context) / sqrt(a/n + b)``.

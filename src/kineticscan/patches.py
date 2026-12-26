@@ -234,7 +234,7 @@ def leave_one_out_p(z: np.ndarray) -> np.ndarray:
 
     p_i = #{ j != i : |z_j| >= |z_i| } / (N - 1): the fraction of *other*
     molecules at least as extreme. Well-calibrated when the pool is ~clean (the
-    damage we hunt is sparse). The extreme tail, where the ECDF runs out of
+    target damage is sparse). The extreme tail, where the ECDF runs out of
     resolution, is handled separately by a scaled-t empirical null fit across
     pools (see score.EmpiricalNull / score_patches)."""
     z = np.asarray(z, dtype=float)
@@ -253,7 +253,7 @@ def leave_one_out_p(z: np.ndarray) -> np.ndarray:
 def _bulk_center(zf: np.ndarray, sd: float) -> float:
     """Robust bulk centre: the centre of the densest ~1-sigma window. Unlike the
     median it is not dragged by a one-sided contaminating mode; lower variance
-    than the half-sample mode at the scales we see."""
+    than the half-sample mode at the observed scales."""
     lo, hi = np.percentile(zf, 2), np.percentile(zf, 60)
     if not np.isfinite(lo) or hi <= lo:
         return float(np.median(zf))
@@ -323,9 +323,9 @@ def regress_out_methylation(pools: Dict[str, List[PatchPool]],
     """Condition on Revio MM/ML 5mC probabilities at CpG sites.
 
     `mm_ml` maps read_id -> {seq_pos: meth_prob in [0,1]}. At CpG-cytosine
-    offsets we estimate the expected methylation kinetic shift by regressing the
+    offsets the function estimates the expected methylation kinetic shift by regressing the
     pool's log-kinetic on the per-molecule methylation probability (robust
-    Theil-Sen-free OLS through the pool), then subtract the fitted shift so the
+    Theil-Sen-free OLS through the pool), then subtracts the fitted shift so the
     residual surfaces NON-CpG signal.
 
     Caveat (document in any report): Revio's 5mC model is itself kinetics-based,

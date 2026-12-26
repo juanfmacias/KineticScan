@@ -130,7 +130,7 @@ TAIL_T = [3.0, 4.0, 5.0, 6.0]                          # slow-side thresholds co
 TAIL_T0 = 4.0                                          # the one rho is fitted at
 # The empirical survival is trusted only up to Z_FIT_HI. Beyond it the pause
 # tail is EXTRAPOLATED (exponential fitted over [Z_FIT_HI - 3, Z_FIT_HI]). A
-# purely empirical S(z) would absorb the very events we hunt: any event class
+# purely empirical S(z) would absorb the very events the scan targets: any event class
 # common enough to make up the tail at its own size has p >= its own frequency
 # and can never pass BH (test_tailmodel). So: background = the pause
 # distribution's shape, measured where pauses dominate; calls = slower than

@@ -4,7 +4,7 @@
   m6a_high_ml_profile.py run --kin ORIG.bam --ml ORIG_A.bam --release DIR --skip N --n N --out OUT
   m6a_high_ml_profile.py aggregate --manifest LIST --out OUT
 
-Juan, 2026-12-13: "what do the high ML but low p-value sites look like?"
+The script profiles high-ML sites by how unusual KineticScan finds them.
 A's outside always-kept zones on their SENSING strand (as m6a_flag_by_level.py; sites A+a and T-a; deployed
 single-pass offset), in four groups by Jasmine ML (26.1.3, --6mA-min-probability 0) and KineticScan's smallest
 p-value at the A:

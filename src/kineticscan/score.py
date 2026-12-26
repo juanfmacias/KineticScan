@@ -1,6 +1,6 @@
 """Per-base scoring against the context model and stretch calling.
 
-For each read we produce, in SEQ coordinates:
+For each read the module produces, in SEQ coordinates:
   - z_ipd_fwd / z_pw_fwd : standardized log-kinetics from forward-strand passes
   - z_ipd_rev / z_pw_rev : same from reverse-strand passes (opposite physical
     strand -> a near-independent second measurement of the same locus)
@@ -29,9 +29,9 @@ class EmpiricalNull:
 
     The theoretical N(0,1) null is wrong here: consensus-over-passes kinetics
     are heavy-tailed and mildly heteroscedastic, so |z| in the tail is far more
-    common than Gaussian. We fit a *scaled Student-t* to the central bulk of the
-    observed z's -- robust to the sparse modified/damaged tail we are hunting --
-    and take p-values from it. center/scale are robust (median, MAD); df is set
+    common than Gaussian. The class fits a *scaled Student-t* to the central bulk of the
+    observed z's -- robust to the sparse modified/damaged tail that scoring targets --
+    and takes p-values from it. center/scale are robust (median, MAD); df is set
     from the trimmed excess kurtosis (t-kurtosis = 3 + 6/(df-4))."""
     center: float
     scale: float
@@ -39,8 +39,8 @@ class EmpiricalNull:
 
     @classmethod
     def fit(cls, z: np.ndarray) -> "EmpiricalNull":
-        """Fit a scaled Student-t by quantile matching. The abnormal sites we
-        hunt contaminate only the far tail (beyond ~99th pct), so the 5/95 and
+        """Fit a scaled Student-t by quantile matching. The abnormal target
+        sites contaminate only the far tail (beyond ~99th pct), so the 5/95 and
         20/80 interquantile ranges are clean: their *ratio* is a shape statistic
         that identifies df, and the inner range then sets the scale."""
         z = z[np.isfinite(z)]
@@ -139,7 +139,7 @@ def score_read(cm: _model.ContextModel, rk: ReadKinetics,
     base = np.array(list(rk.forward.seq if rk.forward else
                          rk.reverse.seq[::-1].translate(_REVC)), dtype="U1")
     # ^ base array is SEQ in forward orientation regardless of which stream(s)
-    #   exist; if only reverse exists we recover SEQ as revcomp(reverse.seq).
+    #   exist; if only reverse exists the code recovers SEQ as revcomp(reverse.seq).
 
     if rk.forward is not None:
         zi, zp = _z_for_stream(cm, rk.forward.seq, rk.forward.ipd, rk.forward.pw,

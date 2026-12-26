@@ -4,7 +4,7 @@
   m6a_flag_by_level.py run --kin ORIG.bam --ml ORIG_A.bam --release DIR --skip N --n N --out OUT
   m6a_flag_by_level.py aggregate --manifest LIST --out OUT
 
-Juan, 2026-12-13: leave the always-kept zones (CpG windows) out of the accounting entirely, and order by likelihood.
+The accounting leaves out the always-kept zones (CpG windows) entirely and orders the A's by likelihood.
 
 - Kinetics come from --kin (the untouched reads); likelihoods from --ml (the same reads re-called with Jasmine
   --6mA-min-probability 0, which drops kinetics). Records are read in lockstep; names and sequences must match.

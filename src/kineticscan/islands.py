@@ -2,7 +2,7 @@
 
 CpG islands are defined by local sequence composition, which is fully readable
 off an unaligned HiFi read: a sliding-window CpG observed/expected ratio and
-GC content. We use the classic Gardiner-Garden & Frommer (1987) criteria
+GC content. The score uses the classic Gardiner-Garden & Frommer (1987) criteria
 (GC% > 50%, CpG O/E > 0.6 over a ~200 bp window) as a continuous score.
 
     O/E = (#CpG in window) * Wn / (#C in window * #G in window)

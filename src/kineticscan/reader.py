@@ -10,7 +10,7 @@ Each CCS read carries forward- and reverse-strand consensus kinetics:
 stored last-base-to-first and are NOT reverse-complemented. Reversing the
 *order* of a per-SEQ-base array yields the kinetics in revcomp(SEQ) coordinates
 -- but because the reverse arrays are *already* stored last-to-first, the array
-as-stored aligns index-for-index with revcomp(SEQ). So we expose two streams:
+as-stored aligns index-for-index with revcomp(SEQ). So the reader exposes two streams:
 
     forward : (SEQ,            decode(fi), decode(fp), fn)
     reverse : (revcomp(SEQ),   decode(ri), decode(rp), rn)
